@@ -84,9 +84,10 @@ ShellRoot {
       launchFailed: "Calendar app could not be started."
     })
 
-  readonly property var barSettings: ({
+  property var barSettings: ({
       format: "HH:mm",
-      agendaRefreshMinutes: 45
+      agendaRefreshMinutes: 45,
+      agendaMonthsAhead: 0
     })
 
   FloatingWindow {
@@ -118,7 +119,11 @@ ShellRoot {
             }
             // The host's BarWidget.broadcast reaches every bar through this.
             function moduleWidgets(id) {
-              return [0, 1, 2].map(i => bars.itemAt(i).widget)
+              var list = []
+              for (var i = 0; i < bars.count; i++)
+                if (bars.itemAt(i))
+                  list.push(bars.itemAt(i).widget)
+              return list
             }
           }
           Clock.BarWidget {
@@ -142,11 +147,13 @@ ShellRoot {
     Clock.SettingsPane {
       id: focusPage
       property var saves: []
+      property int backCount: 0
       anchors.fill: parent
       settings: ({
           calendarApp: "foamy-test-calendar",
           locale: "de_DE"
         })
+      onBack: backCount++
       onSave: function (key, value) {
         saves = saves.concat([[key, value]])
       }
@@ -279,7 +286,40 @@ ShellRoot {
   function ipc(method) {
     return IpcResolver.call(shell, "foamy.clock", method, [])
   }
+  function omarchyIpc(method) {
+    return IpcResolver.call(shell, "omarchy.clock", method, [])
+  }
 
+  Kit.FoamyIpc {
+    id: rivalOmarchyClockIpc
+    target: "omarchy.clock"
+    enabled: false
+    function refresh(): string {
+      return "rival"
+    }
+  }
+  Process {
+    id: tzSwitchProcess
+    command: ["ln", "-sfn", Quickshell.env("FOAMY_TZ_ALT"), Quickshell.env("FOAMY_TZ_FILE")]
+  }
+  FileView {
+    id: barePythonFile
+    path: Quickshell.env("FOAMY_OUT") + "/bare-python"
+    blockLoading: true
+    printErrors: false
+  }
+  FileView {
+    id: unisolatedFile
+    path: Quickshell.env("FOAMY_OUT") + "/unisolated"
+    blockLoading: true
+    printErrors: false
+  }
+  FileView {
+    id: slowLaunchedFile
+    path: Quickshell.env("FOAMY_OUT") + "/launched-foamy-slow-calendar"
+    blockLoading: true
+    printErrors: false
+  }
   FileView {
     id: launchedFile
     path: Quickshell.env("FOAMY_OUT") + "/launched"
@@ -327,11 +367,14 @@ ShellRoot {
   // 1. Start: the three bars and the leader's settings are in. The absence of
   // early processes is then watched over a fixed window, because the bug it
   // guards against started a worker during shell start, not on any event.
-  Component.onCompleted: step(function () {
-    return bars.count === 3 && bars.itemAt(2) !== null && Clock.ClockService.refreshMinutes === 45
-  }, "the bars and the leader's settings load", function () {
-    wait.after(1500, startCheck)
-  })
+  Component.onCompleted: {
+    Clock.ClockService.localtimePath = Quickshell.env("FOAMY_TZ_FILE")
+    step(function () {
+      return bars.count === 3 && bars.itemAt(2) !== null && Clock.ClockService.refreshMinutes === 45
+    }, "the bars and the leader's settings load", function () {
+      wait.after(1500, startCheck)
+    })
+  }
   function startCheck() {
     var service = Clock.ClockService
     eq(service.activated, false, "service idle before any popup opens")
@@ -353,7 +396,7 @@ ShellRoot {
     barLabelCheck()
     button(1).pressed(Qt.LeftButton)
     step(function () {
-      return widget(1).opened && panel(1).popup.bodyItem !== null && service.agendaEvents.length === 2 && !service.agendaLoading
+      return widget(1).opened && panel(1).popup.bodyItem !== null && service.agendaEvents.length === 2 && !service.agendaLoading && service.timeZoneName === "Europe/Oslo"
     }, "a click opens bar 1 on the saved events", populatedCheck)
   }
 
@@ -380,6 +423,12 @@ ShellRoot {
   function populatedCheck() {
     var service = Clock.ClockService
     var view = panel(1).popup.bodyItem
+    barePythonFile.reload()
+    unisolatedFile.reload()
+    eq(service.pythonCommand, "/usr/bin/python3", "default pythonCommand uses system python3")
+    eq(barePythonFile.text(), "", "no bare python3 from PATH ran")
+    eq(unisolatedFile.text(), "", "default pythonCommand ran isolated (-I)")
+    check(cacheStarts.length === 1 && cacheStarts[0].indexOf("/usr/bin/python3") >= 0 && cacheStarts[0][cacheStarts[0].indexOf("/usr/bin/python3") + 1] === "-I", "cacheProcess ran /usr/bin/python3 -I: " + JSON.stringify(cacheStarts))
     eq(service.activated, true, "first open activates the agenda")
     eq(service.demanded, true, "an open popup raises demand")
     eq(service.clock.enabled, true, "the popup clock ticks while open")
@@ -404,19 +453,97 @@ ShellRoot {
     check(marked.length > 0, "the agenda rows show the location")
     for (var i = 0; i < marked.length; i++)
       eq(marked[i].textFormat, Text.PlainText, "agenda text is plain text: " + marked[i].text)
-    // The open starts prefetches of the months ahead; once they end, a day
-    // click has nothing to wait for and must start nothing.
+    // Switch to the test wrapper so PYTHONPATH's fake gi drives Evolution
+    // worker runs from here on, and restore the default 3-month horizon.
+    service.pythonCommand = Quickshell.env("FOAMY_TEST_PYTHON")
+    shell.barSettings = ({
+        format: "HH:mm",
+        agendaRefreshMinutes: 45
+      })
+    service.schedulePrefetch()
     step(function () {
-      return !service.agendaProcess.running && !service.cacheProcess.running
+      return service.monthsAhead === 3 && !service.agendaProcess.running && !service.cacheProcess.running
     }, "the prefetch of the months ahead ends", tooltipCheck)
   }
 
   // A long title and a meeting link as the location (runtime.py seeds them
   // two days from today, in this month): hovered in the agenda's own window,
   // the event's tooltip wraps them in its 320 px box instead of growing as
-  // wide as its text.
+  // wide as its text. Also check modified shortcuts, RTL week column
+  // alignment, and day-cell cursor.byKeys border + pointer-move reclaim.
   function toolTipOf(item) {
     return Array.prototype.filter.call(item.data, d => d.delay !== undefined && typeof d.text === "string")[0] || null
+  }
+  function viewCursorChecks(view, then) {
+    var service = Clock.ClockService
+    var settingsAsked = 0
+    var countSettings = function () {
+      settingsAsked++
+    }
+    view.settingsRequested.connect(countSettings)
+    var startMonth = service.viewMonth
+    var startYear = service.viewYear
+    view.textKey("]", Qt.ControlModifier)
+    view.textKey("[", Qt.AltModifier)
+    view.textKey("s", Qt.ControlModifier)
+    eq(service.viewMonth, startMonth, "Ctrl+] and Alt+[ leave the month alone")
+    eq(settingsAsked, 0, "Ctrl+S does not open Settings")
+    view.textKey("{", Qt.ShiftModifier)
+    eq(service.viewYear, startYear - 1, "Shift+{ steps a year back")
+    view.textKey("}", Qt.ShiftModifier)
+    eq(service.viewYear, startYear, "Shift+} steps a year forward")
+    view.settingsRequested.disconnect(countSettings)
+
+    // RTL: the week-number background surface mirrors with the week column.
+    view.LayoutMirroring.enabled = true
+    view.LayoutMirroring.childrenInherit = true
+    var weekBg = find(view, it => it.objectName === "weekColumnBackground")
+    var weekHeader = find(view, it => it.radius !== undefined && it !== weekBg && find(it, c => c.text === Kit.FoamyI18n.t("Week")) !== null)
+    check(weekBg !== null && weekHeader !== null, "week column background and header exist")
+    if (weekBg && weekHeader) {
+      check(Math.abs(weekBg.x - (weekBg.parent.width - view.weekColumnWidth)) < 1, "RTL mirrors week column background to the right: " + weekBg.x)
+      check(Math.abs(weekBg.x - weekHeader.x) < 1, "RTL aligns week column background with Week header: " + weekBg.x + " vs " + weekHeader.x)
+    }
+    view.LayoutMirroring.enabled = false
+    view.LayoutMirroring.childrenInherit = false
+
+    // Keyboard day cursor gets the 1 px accent border; pointer hover clears
+    // byKeys; a real pointer move inside a cell reclaims the cursor after keys.
+    var plainCells = findAll(view, it => it.dotCount !== undefined && it.modelData !== undefined && it.modelData.inMonth && !it.modelData.today && !it.selected)
+    check(plainCells.length >= 3, "at least three non-today non-selected day cells")
+    var cellA = plainCells[0]
+    var cellB = plainCells[2]
+    view.hoverDay(cellA.modelData.key)
+    view.moveRequested(1, 0)
+    var keyCell = find(view, it => it.dotCount !== undefined && it.modelData.key === view.cursorKey)
+    eq(view.cursorByKeys, true, "arrow sets cursorByKeys")
+    check(keyCell !== null && keyCell.border.width === Kit.FoamyStyle.borderWidth, "keys cursor draws 1 px accent border on day cell")
+    var entered = false
+    step(function () {
+      if (cellB.width <= 0 || cellB.height <= 0)
+        return false
+      if (!entered) {
+        ev.mouseMove(cellB, cellB.width / 2, cellB.height / 2, -1, Qt.NoButton, Qt.NoModifier)
+        entered = view.cursorKey === cellB.modelData.key && !view.cursorByKeys
+      }
+      return entered
+    }, "pointer hover moves cursor onto day cell and clears cursorByKeys", function () {
+      eq(cellB.border.width, 0, "pointer cursor draws no accent border on plain day cell")
+      view.moveRequested(1, 0)
+      check(view.cursorKey !== cellB.modelData.key && view.cursorByKeys, "keys move cursor away while pointer rests")
+      // Same spot: no scene move, so keys' look stays.
+      ev.mouseMove(cellB, cellB.width / 2, cellB.height / 2, -1, Qt.NoButton, Qt.NoModifier)
+      wait.after(50, function () {
+        eq(view.cursorByKeys, true, "resting pointer at the same scene position keeps cursorByKeys")
+        ev.mouseMove(cellB, cellB.width / 2 + 3, cellB.height / 2, -1, Qt.NoButton, Qt.NoModifier)
+        step(function () {
+          return view.cursorKey === cellB.modelData.key && !view.cursorByKeys
+        }, "pointer move inside hovered day cell reclaims cursor from keys", function () {
+          eq(cellB.border.width, 0, "reclaimed pointer cursor drops accent border")
+          then()
+        })
+      })
+    })
   }
   function tooltipCheck() {
     var service = Clock.ClockService
@@ -426,39 +553,42 @@ ShellRoot {
       return agendaView.item !== null && agendaView.item.Window.window !== null
     }, "the agenda has a window of its own", function () {
       var view = agendaView.item
-      view.moveRequested(service.today.getDate() > 2 ? -2 : 2, 0)
-      view.activateRequested()
-      var row = function () {
-        var list = agendaList(view)
-        list.forceLayout()
-        return service.agendaEvents.length === 1 ? find(list.contentItem, it => it.agendaStatus !== undefined && it.modelData.title === service.agendaEvents[0].title) : null
-      }
-      step(function () {
-        if (row() === null)
-          return false
-        // Sent again while waiting: a move before the row is laid out is lost.
-        ev.mouseMove(row(), 20, 20, -1, Qt.NoButton, Qt.NoModifier)
-        var tip = toolTipOf(row())
-        return tip !== null && tip.opened
-      }, "hovering the long event opens its tooltip", function () {
-        var tip = toolTipOf(row())
-        var cap = Style.space(320)
-        var title = service.agendaEvents[0].title
-        var inside = function () {
-          var text = tip.contentItem
-          return tip.width <= cap + 0.5 && text.contentWidth + text.leftPadding + text.rightPadding <= tip.width + 0.5
+      viewCursorChecks(view, function () {
+        view.textKey("t", 0)
+        view.moveRequested(service.today.getDate() > 2 ? -2 : 2, 0)
+        view.activateRequested()
+        var row = function () {
+          var list = agendaList(view)
+          list.forceLayout()
+          return service.agendaEvents.length === 1 ? find(list.contentItem, it => it.agendaStatus !== undefined && it.modelData.title === service.agendaEvents[0].title) : null
         }
-        wait.waitFor(inside, 2000, function (ok) {
-          check(tip.implicitContentWidth > cap, "the long event's text is wider than the cap: " + tip.implicitContentWidth)
-          check(ok, "the tooltip wraps the long title and link inside its " + cap + " px box: " + tip.width + " px wide, " + tip.contentItem.contentWidth + " px of text")
-          eq(String(tip.text).split("\n")[0], title, "the tooltip shows the whole title")
-          ev.mouseMove(view, 5, 5, -1, Qt.NoButton, Qt.NoModifier)
-          view.textKey("t", 0)
-          agendaView.active = false
-          agendaWindow.visible = false
-          step(function () {
-            return service.selectedDateIsToday && service.agendaEvents.length === 2 && !service.agendaLoading
-          }, "back to today shows the saved events again", emptyDayCheck)
+        step(function () {
+          if (row() === null)
+            return false
+          // Sent again while waiting: a move before the row is laid out is lost.
+          ev.mouseMove(row(), 20, 20, -1, Qt.NoButton, Qt.NoModifier)
+          var tip = toolTipOf(row())
+          return tip !== null && tip.opened
+        }, "hovering the long event opens its tooltip", function () {
+          var tip = toolTipOf(row())
+          var cap = Style.space(320)
+          var title = service.agendaEvents[0].title
+          var inside = function () {
+            var text = tip.contentItem
+            return tip.width <= cap + 0.5 && text.contentWidth + text.leftPadding + text.rightPadding <= tip.width + 0.5
+          }
+          wait.waitFor(inside, 2000, function (ok) {
+            check(tip.implicitContentWidth > cap, "the long event's text is wider than the cap: " + tip.implicitContentWidth)
+            check(ok, "the tooltip wraps the long title and link inside its " + cap + " px box: " + tip.width + " px wide, " + tip.contentItem.contentWidth + " px of text")
+            eq(String(tip.text).split("\n")[0], title, "the tooltip shows the whole title")
+            ev.mouseMove(view, 5, 5, -1, Qt.NoButton, Qt.NoModifier)
+            view.textKey("t", 0)
+            agendaView.active = false
+            agendaWindow.visible = false
+            step(function () {
+              return service.selectedDateIsToday && service.agendaEvents.length === 2 && !service.agendaLoading
+            }, "back to today shows the saved events again", emptyDayCheck)
+          })
         })
       })
     })
@@ -532,7 +662,34 @@ ShellRoot {
     view.textKey("t", 0)
     step(function () {
       return service.agendaEvents.length === 2 && service.agendaState === "ok" && !service.agendaLoading
-    }, "back to today reads the saved month again", refreshCheck)
+    }, "back to today reads the saved month again", failedStartCheck)
+  }
+
+  // A cacheProcess or agendaProcess that cannot start emits no exited(), only
+  // running -> false; both must settle once instead of hanging on "loading".
+  function failedStartCheck() {
+    var service = Clock.ClockService
+    var view = panel(1).popup.bodyItem
+    var cExits = cacheExits.length
+    var aExits = agendaExits.length
+    service.cacheTimeoutCommand = "/nonexistent-foamy-cmd"
+    service.agendaSetprivCommand = "/nonexistent-foamy-cmd"
+    view.textKey("[", 0)
+    view.textKey("[", 0)
+    view.moveRequested(1, 0)
+    view.activateRequested()
+    step(function () {
+      return service.agendaState === "error" && !service.agendaLoading && !service.cacheProcessPending && !service.agendaProcessPending
+    }, "failed helper starts settle through onRunningChanged", function () {
+      eq(cacheExits.length, cExits, "failed cacheProcess start emitted no exited")
+      eq(agendaExits.length, aExits, "failed agendaProcess start emitted no exited")
+      service.cacheTimeoutCommand = "timeout"
+      service.agendaSetprivCommand = "setpriv"
+      view.textKey("t", 0)
+      step(function () {
+        return service.agendaEvents.length === 2 && service.agendaState === "ok" && !service.agendaLoading
+      }, "restored helper commands read today's month again", refreshCheck)
+    })
   }
 
   // 6. A manual refresh with Evolution unreachable.
@@ -626,7 +783,42 @@ ShellRoot {
     eq(service.weeks[0].days[0].weekday, flipped, "and so does the grid")
     ipc("toggleWeekStart")
     eq(service.weekStart, start, "a second toggle goes back")
-    buttonCheck()
+    omarchyClockIpcCheck()
+  }
+  // Middle-click `omarchy-menu-timezone` calls `omarchy-shell -q omarchy.clock refresh`.
+  function omarchyClockIpcCheck() {
+    var service = Clock.ClockService
+    var registry = IpcResolver.registry(shell)
+    var year = new Date().getFullYear()
+    eq(IpcResolver.handlersFor(shell, "omarchy.clock").length, 1, "one live omarchy.clock IPC handler for three bars")
+    // Put a rival handler ahead of foamy-clock, then verify FoamyIpcPreference re-claims it.
+    rivalOmarchyClockIpc.enabled = true
+    if (registry) {
+      var idx = registry.handlers.indexOf(rivalOmarchyClockIpc)
+      if (idx > 0) {
+        registry.handlers.splice(idx, 1)
+        registry.handlers.unshift(rivalOmarchyClockIpc)
+      }
+    }
+    var pref = Array.prototype.filter.call(widget(0).data, d => d && d.recheck !== undefined)[0] || null
+    check(pref !== null, "leader owns FoamyIpcPreference for omarchy.clock")
+    if (pref)
+      pref.recheck()
+    eq(omarchyIpc("refresh").output, "", "FoamyIpcPreference keeps foamy-clock ahead of rival omarchy.clock handler")
+    rivalOmarchyClockIpc.enabled = false
+    for (var k = 0; k < 3; k++)
+      widget(k).displayDate = new Date(2000, 0, 1)
+    tzSwitchProcess.running = true
+    step(function () {
+      return !tzSwitchProcess.running
+    }, "the test localtime symlink switches to Asia/Tokyo", function () {
+      eq(omarchyIpc("refresh").ran, true, "omarchy.clock refresh runs")
+      for (var m = 0; m < 3; m++)
+        eq(widget(m).displayDate.getFullYear(), year, "omarchy.clock refresh reaches bar " + m)
+      step(function () {
+        return service.timeZoneName === "Asia/Tokyo" && !service.agendaLoading
+      }, "omarchy.clock refresh updates the resolved IANA timezone", buttonCheck)
+    })
   }
 
   // The bar button's other clicks, emitted the way the host WidgetButton does.
@@ -680,6 +872,7 @@ ShellRoot {
     })
   }
   function refusedCalendarApp(app) {
+    eq(app.field.editorItem.Accessible.name, Kit.FoamyI18n.t("Calendar app"), "calendarApp field Accessible.name")
     app.field.text = "gnome calendar"
     app.field.textEdited()
     app.field.accepted()
@@ -704,7 +897,21 @@ ShellRoot {
         }, "the focus leaves the calendar app field again", function () {
           same(focusPage.saves, [["calendarApp", "evolution"]], "a valid calendar app is saved on focus-out")
           eq(app.error, "", "with no error")
-          customLocaleCheck()
+          // Esc inside calendarApp reverts the draft and releases focus to the
+          // settings page; a second Esc then leaves Settings.
+          typeOver(app.field, "korganizer", "calendarApp takes focus for Esc check", function () {
+            var backs = focusPage.backCount
+            ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1)
+            step(function () {
+              return !app.field.inputActiveFocus && keysIn(focusPage)
+            }, "Esc releases focus from calendarApp to the settings page", function () {
+              eq(app.field.text, "foamy-test-calendar", "Esc reverts calendarApp to its saved value")
+              eq(focusPage.backCount, backs, "first Esc stays on Settings")
+              ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1)
+              eq(focusPage.backCount, backs + 1, "second Esc leaves Settings")
+              customLocaleCheck()
+            })
+          })
         })
       })
     })
@@ -735,6 +942,7 @@ ShellRoot {
     var locale = find(focusPage, it => it.customMode !== undefined && it.key === "locale")
     var editor = find(locale, it => it.pasteError !== undefined)
     var saved = focusPage.saves
+    eq(editor.editorItem.Accessible.name, Kit.FoamyI18n.t("Date locale"), "custom locale editor Accessible.name")
     eq(editor.visible ? editor.text : "", "de_DE", "the saved custom locale shows in its editor")
     typeOver(editor, "de-DE", "the custom locale editor takes the focus", function () {
       ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1)
@@ -761,14 +969,26 @@ ShellRoot {
             }, "Tab leaves the custom locale editor again", function () {
               same(focusPage.saves, saved.concat([["locale", "fr_FR"]]), "a valid locale is saved on a focus move")
               check(!shows(locale, texts.notAllowed), "with no error")
-              editor.focusInput()
-              step(function () {
-                return editor.inputActiveFocus
-              }, "the custom locale editor takes the focus for a paste", function () {
-                ev.keyClick(Qt.Key_V, Qt.ControlModifier, -1)
+              typeOver(editor, "es_ES", "custom locale editor takes focus for Esc check", function () {
+                var backs = focusPage.backCount
+                ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1)
                 step(function () {
-                  return shows(locale, texts.pasteFailed)
-                }, "a failed paste says so under the custom locale editor", barFormatsCheck)
+                  return !editor.inputActiveFocus && keysIn(focusPage)
+                }, "Esc releases focus from custom locale editor to the settings page", function () {
+                  eq(editor.text, "de_DE", "Esc reverts custom locale editor to its saved value")
+                  eq(focusPage.backCount, backs, "first Esc in PresetField stays on Settings")
+                  ev.keyClick(Qt.Key_Escape, Qt.NoModifier, -1)
+                  eq(focusPage.backCount, backs + 1, "second Esc after PresetField leaves Settings")
+                  editor.focusInput()
+                  step(function () {
+                    return editor.inputActiveFocus
+                  }, "the custom locale editor takes the focus for a paste", function () {
+                    ev.keyClick(Qt.Key_V, Qt.ControlModifier, -1)
+                    step(function () {
+                      return shows(locale, texts.pasteFailed)
+                    }, "a failed paste says so under the custom locale editor", barFormatsCheck)
+                  })
+                })
               })
             })
           })
@@ -809,6 +1029,11 @@ ShellRoot {
     page.formatsOpen = true
     var dropdowns = findAll(page, it => typeof it.select === "function" && it.shownValue !== undefined)
     eq(dropdowns.length, 9, "the settings page has nine dropdowns with the bar formats open")
+    widget(0).save("locale", "de_DE")
+    var appField = find(page, it => it.saveFailed !== undefined && it.label === Kit.FoamyI18n.t("Calendar app"))
+    var localeField = find(page, it => it.customMode !== undefined && it.key === "locale")
+    var localeEditor = find(localeField, it => it.pasteError !== undefined)
+    var savedApp = widget(0).preference("calendarApp")
     widget(0).moduleName = ""
     for (var i = 0; i < dropdowns.length; i++) {
       var dropdown = dropdowns[i]
@@ -818,7 +1043,25 @@ ShellRoot {
       eq(widget(0).settingsError, texts.noEntry, dropdown.label + ": the pick of " + JSON.stringify(pick) + " is refused without a bar entry")
       eq(dropdown.shownValue, saved, dropdown.label + ": the refused pick gives way to the saved value at once")
     }
+    // queue.onFailed rolls text editors back to the saved value at once too.
+    appField.field.text = "korganizer"
+    appField.field.textEdited()
+    appField.field.accepted()
+    eq(widget(0).settingsError, texts.noEntry, "calendarApp commit refused without a bar entry")
+    eq(appField.field.text, savedApp, "queue.onFailed rolls calendarApp back to the saved value")
+    localeEditor.text = "fr_FR"
+    localeEditor.textEdited()
+    localeEditor.editingFinished()
+    eq(widget(0).settingsError, texts.noEntry, "custom locale commit refused without a bar entry")
+    eq(localeEditor.text, "de_DE", "queue.onFailed rolls custom locale back to the saved value")
     widget(0).moduleName = "foamy.clock"
+    // And the same calendarApp draft can be retried once saving works again.
+    appField.field.text = "korganizer"
+    appField.field.textEdited()
+    appField.field.accepted()
+    eq(widget(0).preference("calendarApp"), "korganizer", "calendarApp retry saves after rollback")
+    widget(0).save("calendarApp", savedApp)
+    widget(0).save("locale", "")
     page.formatsOpen = false
   }
   function settingsCheck() {
@@ -982,9 +1225,41 @@ ShellRoot {
       eq(shell.launched(), "foamy-test-calendar\n", "launched through omarchy-launch-or-focus")
       eq(widget(0).opened, false, "and the popup closes")
       eq(panel(0).launchError, "", "with no error")
-      // The hostile name's check got the default; one check per click.
-      same(presentChecks(), ["gnome-calendar", "foamy-missing-calendar", "foamy-test-calendar"], "the calendar app checks")
-      finishCheck()
+      calendarLaunchSafetyChecks()
+    })
+  }
+  // Failed start (no exited()), hung omarchy-cmd-present (bounded by timeout),
+  // and live calendarApp mutation mid-check (launches the checked snapshot).
+  function calendarLaunchSafetyChecks() {
+    var launchProc = panel(0).calendarLaunchProcess
+    launchProc.timeoutCommand = "/nonexistent-foamy-cmd"
+    panel(0).openCalendar()
+    step(function () {
+      return !launchProc.inFlight && !launchProc.running && panel(0).launchError === texts.launchFailed
+    }, "calendarLaunch failed start settles through onRunningChanged", function () {
+      launchProc.timeoutCommand = "timeout"
+      panel(0).launchError = ""
+      widget(0).save("calendarApp", "foamy-hang-calendar")
+      launchProc.launchTimeout = "0.2s"
+      panel(0).openCalendar()
+      step(function () {
+        return !launchProc.inFlight && !launchProc.running && panel(0).launchError === texts.launchFailed
+      }, "calendarLaunch bounds a hung omarchy-cmd-present", function () {
+        launchProc.launchTimeout = "5s"
+        panel(0).launchError = ""
+        widget(0).save("calendarApp", "foamy-slow-calendar")
+        panel(0).openCalendar()
+        eq(launchProc.inFlight, true, "slow calendar check is in flight")
+        widget(0).save("calendarApp", "foamy-missing-calendar")
+        step(function () {
+          slowLaunchedFile.reload()
+          return !launchProc.inFlight && slowLaunchedFile.text() !== ""
+        }, "calendarLaunch finishes and launches the checked snapshot", function () {
+          eq(slowLaunchedFile.text(), "foamy-slow-calendar\n", "launched the checked snapshot, not the mutated calendarApp")
+          same(presentChecks(), ["gnome-calendar", "foamy-missing-calendar", "foamy-test-calendar", "foamy-hang-calendar", "foamy-slow-calendar"], "the calendar app checks")
+          finishCheck()
+        })
+      })
     })
   }
 
@@ -1031,6 +1306,27 @@ ShellRoot {
     }
     same(refused, [], "the helper accepted every run's arguments")
     check(ended.cached > 0 && ended.foreground > 0 && ended.prefetch > 0, "a cached read, a refresh and a prefetch each ended normally: " + JSON.stringify(ended))
-    shell.finish()
+    memberExitCheck()
+  }
+  // Removing the last BarWidget stops background timers and helpers.
+  function memberExitCheck() {
+    var service = Clock.ClockService
+    service.backgroundRefresh = true
+    eq(service.hasMembers, true, "service has members before removal")
+    eq(service.prefetchTimer.running, true, "prefetchTimer runs while members exist")
+    bars.model = 0
+    step(function () {
+      return Kit.FoamyShared.memberCount("clock") === 0 && !service.hasMembers
+    }, "destroying all bar widgets clears ClockService membership", function () {
+      eq(service.demanded, false, "no demand after last bar widget leaves")
+      eq(service.prefetchTimer.running, false, "prefetchTimer stops after last bar widget leaves")
+      eq(service.refreshTimer.running, false, "refreshTimer stops after last bar widget leaves")
+      eq(service.clock.enabled, false, "wall clock stops after last bar widget leaves")
+      eq(service.agendaProcess.running || service.cacheProcess.running, false, "no helper runs after last bar widget leaves")
+      service.schedulePrefetch()
+      service.refresh()
+      eq(service.agendaProcess.running || service.cacheProcess.running || service.timeZoneProcess.running, false, "memberless ClockService starts no helper")
+      shell.finish()
+    })
   }
 }

@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Io
 import "harness"
 import "plugin" as Clock
+import "plugin/kit" as Kit
 
 // The shell goes away (a reload or an exit) while a month refresh runs.
 // runtime.py makes the worker hang and the `timeout` wrapper pass no signal
@@ -20,6 +21,10 @@ ShellRoot {
   FoamyWait {
     id: wait
   }
+  Kit.FoamyMember {
+    scope: "clock"
+    demanding: true
+  }
   FileView {
     id: workerFile
     // The pid file of the worker, or in start-up mode the bridge's.
@@ -28,7 +33,9 @@ ShellRoot {
     printErrors: false
   }
 
-  Component.onCompleted: {
+  Component.onCompleted: Qt.callLater(function () {
+    if (Quickshell.env("FOAMY_TEST_PYTHON"))
+      Clock.ClockService.pythonCommand = Quickshell.env("FOAMY_TEST_PYTHON")
     Clock.ClockService.refresh()
     wait.waitFor(function () {
       workerFile.reload()
@@ -41,5 +48,5 @@ ShellRoot {
       console.log(ok ? "FOAMY DONE" : "FOAMY FAIL the month refresh did not reach its " + (shell.startup ? "bridge" : "worker"))
       Qt.quit()
     })
-  }
+  })
 }

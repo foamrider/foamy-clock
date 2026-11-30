@@ -73,7 +73,7 @@ BarWidget {
     displayDate = new Date()
     // The shared state refreshes once, from the leader (an explicit request).
     if (member.isLeader)
-      ClockService.refresh()
+      ClockService.refresh(root.opened || ClockService.activated)
   }
 
   function cycleFormat() {
@@ -179,13 +179,6 @@ BarWidget {
     when: member.isLeader
     restoreMode: Binding.RestoreNone
   }
-  Binding {
-    target: ClockService
-    property: "demanded"
-    value: member.demanded
-    when: member.isLeader
-    restoreMode: Binding.RestoreNone
-  }
 
   FoamyWallClock {
     id: clock
@@ -233,6 +226,48 @@ BarWidget {
     function toggle(): void {
       root.togglePanel()
     }
+  }
+
+  // `omarchy-menu-timezone` (middle-click) and stock shortcuts call
+  // `omarchy-shell -q omarchy.clock refresh` / `toggle`; claim that route
+  // while this replacement is active.
+  FoamyIpc {
+    id: omarchyClockIpc
+    target: "omarchy.clock"
+    enabled: member.isLeader
+
+    function settings(): void {
+      root.openSettings()
+    }
+    function refresh(): void {
+      root.broadcast("refresh")
+    }
+    function cycleFormat(): void {
+      root.cycleFormat()
+    }
+    function toggleWeekStart(): void {
+      root.toggleWeekStart()
+    }
+    function open(): void {
+      root.open()
+    }
+    function close(): void {
+      root.close()
+    }
+    function show(): void {
+      root.open()
+    }
+    function hide(): void {
+      root.close()
+    }
+    function toggle(): void {
+      root.togglePanel()
+    }
+  }
+
+  FoamyIpcPreference {
+    handler: omarchyClockIpc
+    active: member.isLeader
   }
 
   WidgetButton {

@@ -23,6 +23,12 @@ FoamySettingsPage {
   function label(key) {
     return FoamyI18n.t(Schema.field(key).label)
   }
+  function releaseFieldFocus(safeField) {
+    // A FocusScope hands active focus straight back to its focused child
+    // unless the editor drops focus first (same as FoamyClickAway.releaseKeys).
+    safeField.editorItem.focus = false
+    root.forceActiveFocus()
+  }
   // "" follows the Omarchy language's date locale.
   readonly property string followLabel: FoamyI18n.t("Omarchy language")
   readonly property var dateLocale: Qt.locale(Schema.localeName(root.current("locale"), FoamyI18n.formatLocale))
@@ -51,6 +57,7 @@ FoamySettingsPage {
     property bool customSelected: false
     // Short presets (locales) are a row; format previews stay full width.
     property bool compact: false
+    property bool dirty: false
     // Why the schema refused the last draft ("" when it did not). A refused
     // draft never reaches the save queue, which would only report it at the
     // top of the page while the editor went on showing it as if in use.
@@ -64,9 +71,23 @@ FoamySettingsPage {
 
     // The editor shows the saved value again, and follows it as before.
     function showSaved() {
+      dirty = false
       editor.text = Qt.binding(function () {
         return Schema.displayValue(field.key, field.value)
       })
+    }
+
+    function saveFailed() {
+      if (!dirty)
+        showSaved()
+    }
+
+    Connections {
+      target: root.queue
+      function onFailed(failedKey) {
+        if (failedKey === field.key)
+          field.saveFailed()
+      }
     }
 
     FoamyDropdown {
@@ -101,9 +122,24 @@ FoamySettingsPage {
       text: Schema.displayValue(field.key, field.value)
       placeholderText: field.placeholder
       translate: FoamyI18n.t
-      onTextEdited: field.problem = ""
+      Accessible.name: root.label(field.key)
+      onTextEdited: {
+        field.dirty = true
+        field.problem = ""
+      }
+      onKeyPressed: function (event) {
+        if (event.key === Qt.Key_Escape) {
+          field.dirty = false
+          field.problem = ""
+          editor.pasteError = ""
+          field.customSelected = false
+          field.showSaved()
+          root.releaseFieldFocus(editor)
+          event.accepted = true
+        }
+      }
       onEditingFinished: {
-        if (!visible)
+        if (!visible || !field.dirty)
           return
         var next = Schema.parseValue(field.key, text)
         // The rules of the field and the save queue, as FoamyTextSettingField
@@ -115,6 +151,7 @@ FoamySettingsPage {
             field.showSaved()
           return
         }
+        field.dirty = false
         if (next !== field.value)
           root.save(field.key, next)
       }
@@ -333,6 +370,7 @@ FoamySettingsPage {
       onClicked: root.save("agendaBackgroundRefresh", !checked)
     }
     FoamyTextSettingField {
+      id: calendarAppField
       width: parent.width
       label: root.label("calendarApp")
       value: String(root.current("calendarApp"))
@@ -344,6 +382,24 @@ FoamySettingsPage {
       }
       onCommitted: function (next) {
         root.save("calendarApp", next)
+      }
+      Connections {
+        target: root.queue
+        function onFailed(failedKey) {
+          if (failedKey === "calendarApp")
+            calendarAppField.saveFailed()
+        }
+      }
+      Connections {
+        target: calendarAppField.field
+        function onKeyPressed(event) {
+          if (event.key === Qt.Key_Escape) {
+            calendarAppField.cancelEdit()
+            calendarAppField.field.pasteError = ""
+            root.releaseFieldFocus(calendarAppField.field)
+            event.accepted = true
+          }
+        }
       }
     }
     FoamyToggle {

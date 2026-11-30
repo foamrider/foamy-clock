@@ -784,6 +784,7 @@ def emit_view(payload):
 def refreshed_view(start: date, end: date, path: Path | None = None) -> dict[str, Any]:
     command = [
         sys.executable,
+        *(["-I"] if sys.flags.isolated else []),
         str(Path(__file__).resolve()),
         "--worker",
         "--range-start",

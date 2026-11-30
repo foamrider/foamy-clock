@@ -1616,6 +1616,24 @@ class CalendarEventsTest(unittest.TestCase):
                 sorted(p.name for p in folder.iterdir() if not p.name.startswith(".")), ["agenda-v3.json", "notes.json"]
             )
 
+    def test_isolated_bridge_keeps_worker_isolated(self):
+        start, end = date(2026, 8, 31), date(2026, 10, 12)
+        seen = []
+
+        def fake_worker(command, **_kwargs):
+            seen.append(command)
+            return CALENDAR_EVENTS.base_payload(start, end, "ok")
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / f"agenda-v{CALENDAR_EVENTS.CACHE_VERSION}.json"
+            with patch.object(CALENDAR_EVENTS, "run_bounded_worker", side_effect=fake_worker):
+                with patch.object(CALENDAR_EVENTS.sys, "flags", SimpleNamespace(isolated=1)):
+                    CALENDAR_EVENTS.refreshed_view(start, end, path)
+                with patch.object(CALENDAR_EVENTS.sys, "flags", SimpleNamespace(isolated=0)):
+                    CALENDAR_EVENTS.refreshed_view(start, end, path)
+        self.assertEqual(seen[0][:3], [sys.executable, "-I", str(MODULE_PATH.resolve())])
+        self.assertEqual(seen[1][:2], [sys.executable, str(MODULE_PATH.resolve())])
+
 
 if __name__ == "__main__":
     unittest.main()

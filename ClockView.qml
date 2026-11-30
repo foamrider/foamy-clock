@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as Controls
 import qs.Commons
@@ -102,11 +103,24 @@ PanelKeyCatcher {
   readonly property int gutterWidth: Style.space(5)
 
   // ---- The day cursor (keyboard and pointer), separate from the selection.
+  FoamyCursor {
+    id: cursor
+  }
   property string cursorKey: ""
+  readonly property alias cursorByKeys: cursor.byKeys
+  function clearCursor() {
+    cursorKey = ""
+    cursor.reset()
+  }
+  function hoverDay(key) {
+    cursorKey = key
+    cursor.byKeys = false
+  }
   function visibleInGrid(key) {
     return service.weeks.some(w => w.days.some(d => d.key === key))
   }
   function moveCursor(days) {
+    cursor.byKeys = true
     // Start from the cursor, else the selected day, as long as it is on the
     // shown grid. After browsing months (keys, chevrons, wheel) neither may
     // be: the first press then lands on the shown month (today if it is in
@@ -121,7 +135,7 @@ PanelKeyCatcher {
     cursorKey = Model.keyForDate(next)
     if (next.getFullYear() !== service.viewYear || next.getMonth() !== service.viewMonth) {
       // Keep the cursor's day on screen: the grid shows its own month.
-      var visible = service.weeks.some(w => w.days.some(d => d.key === cursorKey && d.inMonth))
+      let visible = service.weeks.some(w => w.days.some(d => d.key === cursorKey && d.inMonth))
       if (!visible) {
         service.viewYear = next.getFullYear()
         service.viewMonth = next.getMonth()
@@ -137,7 +151,7 @@ PanelKeyCatcher {
     service.selectDate(parts[0], parts[1] - 1, parts[2])
   }
   onOpenedChanged: if (!opened)
-    cursorKey = ""
+    clearCursor()
 
   function updatedAgoText() {
     if (service.agendaState === "error")
@@ -213,7 +227,9 @@ PanelKeyCatcher {
   onTabRequested: function (direction) {
     root.switchPanelRequested(direction)
   }
-  onTextKey: function (t) {
+  onTextKey: function (t, modifiers) {
+    if (!cursor.plain(modifiers))
+      return
     if (t === "[")
       service.moveMonth(-1)
     else if (t === "]")
@@ -223,7 +239,7 @@ PanelKeyCatcher {
     else if (t === "}")
       service.moveYear(1)
     else if (t === "t" || t === "T") {
-      root.cursorKey = ""
+      root.clearCursor()
       service.goToToday()
     } else if (t === "w" || t === "W")
       root.weekStartToggleRequested()
@@ -282,7 +298,7 @@ PanelKeyCatcher {
         onSettingsClicked: root.settingsRequested()
         onSettingsHovered: function (hovered) {
           if (hovered)
-            root.cursorKey = ""
+            root.clearCursor()
         }
 
         Item {
@@ -334,7 +350,7 @@ PanelKeyCatcher {
             hoverEnabled: enabled
             cursorShape: Qt.PointingHandCursor
             onClicked: {
-              root.cursorKey = ""
+              root.clearCursor()
               service.goToToday()
             }
             PanelToolTip {
@@ -389,7 +405,7 @@ PanelKeyCatcher {
                 tooltipText: FoamyI18n.t("Previous month")
                 onClicked: service.moveMonth(-1)
                 onHoveredChanged: if (hovered)
-                  root.cursorKey = ""
+                  root.clearCursor()
               }
               FoamyAction {
                 iconName: "chevron-right"
@@ -397,7 +413,7 @@ PanelKeyCatcher {
                 tooltipText: FoamyI18n.t("Next month")
                 onClicked: service.moveMonth(1)
                 onHoveredChanged: if (hovered)
-                  root.cursorKey = ""
+                  root.clearCursor()
               }
             }
           }
@@ -415,7 +431,10 @@ PanelKeyCatcher {
             }
 
             // One continuous muted surface separates weeks without a rule.
+            // Anchored so LayoutMirroring flips it with the week column in RTL.
             Rectangle {
+              objectName: "weekColumnBackground"
+              anchors.left: parent.left
               width: root.weekColumnWidth
               height: parent.height
               radius: FoamyStyle.radius
@@ -446,7 +465,7 @@ PanelKeyCatcher {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onContainsMouseChanged: if (containsMouse)
-                      root.cursorKey = ""
+                      root.clearCursor()
                     onClicked: root.weekStartToggleRequested()
                     PanelToolTip {
                       visible: weekStartMouse.containsMouse
@@ -480,6 +499,7 @@ PanelKeyCatcher {
               Repeater {
                 model: service.weeks
                 Row {
+                  id: weekRow
                   required property var modelData
                   ClockLabel {
                     width: root.weekColumnWidth
@@ -488,7 +508,7 @@ PanelKeyCatcher {
                     rightPadding: root.weekColumnPadding
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
-                    text: FoamyI18n.number(modelData.week)
+                    text: FoamyI18n.number(weekRow.modelData.week)
                     color: FoamyPalette.mutedText
                     font.pixelSize: FoamyStyle.font.bodySmall
                   }
@@ -499,7 +519,7 @@ PanelKeyCatcher {
                   Row {
                     spacing: root.cellSpacing
                     Repeater {
-                      model: modelData.days
+                      model: weekRow.modelData.days
                       Rectangle {
                         id: dayCell
                         required property var modelData
@@ -510,10 +530,10 @@ PanelKeyCatcher {
                         width: root.cellWidth
                         height: root.cellHeight
                         radius: FoamyStyle.radius
-                        color: selected ? FoamyPalette.selectedFill : hasCursor ? FoamyPalette.hoverFill : "transparent"
-                        // Today and the selected day: the same accent hairline on
-                        // every side (no heavier bottom edge).
-                        border.width: modelData.today || selected ? Style.spacing.hairline : 0
+                        color: selected ? (hasCursor ? Qt.alpha(FoamyPalette.selectedFill, Math.min(1, FoamyPalette.selectedFill.a + FoamyPalette.hoverFill.a)) : FoamyPalette.selectedFill) : hasCursor ? FoamyPalette.hoverFill : "transparent"
+                        // Today, the selected day, and a day the keys moved the
+                        // cursor onto share the same 1 px accent outline.
+                        border.width: (hasCursor && root.cursorByKeys) || modelData.today || selected ? FoamyStyle.borderWidth : 0
                         border.color: Commons.Color.accent
                         Accessible.role: Accessible.Button
                         Accessible.name: root.displayLocale.toString(new Date(modelData.year, modelData.month, modelData.day), Locale.LongFormat)
@@ -521,8 +541,8 @@ PanelKeyCatcher {
                         ClockLabel {
                           anchors.centerIn: parent
                           anchors.verticalCenterOffset: -Style.space(2)
-                          text: FoamyI18n.number(modelData.day)
-                          color: modelData.inMonth ? FoamyPalette.text : FoamyPalette.mutedText
+                          text: FoamyI18n.number(dayCell.modelData.day)
+                          color: dayCell.modelData.inMonth ? FoamyPalette.text : FoamyPalette.mutedText
                           font.pixelSize: FoamyStyle.font.body
                         }
                         Row {
@@ -535,26 +555,36 @@ PanelKeyCatcher {
                           Repeater {
                             model: dayCell.dots
                             Rectangle {
+                              id: dotMark
                               required property var modelData
                               width: Style.space(4)
                               height: width
                               radius: width / 2
-                              color: modelData.color || Commons.Color.accent
+                              color: dotMark.modelData.color || Commons.Color.accent
                             }
                           }
                         }
-                        MouseArea {
-                          id: dayMouse
-                          anchors.fill: parent
-                          hoverEnabled: true
+                        HoverHandler {
+                          id: dayHover
+                          property point scenePoint
                           cursorShape: Qt.PointingHandCursor
-                          onContainsMouseChanged: if (containsMouse)
-                            root.cursorKey = dayCell.modelData.key
-                          onClicked: service.selectDate(dayCell.modelData.year, dayCell.modelData.month, dayCell.modelData.day)
+                          onHoveredChanged: if (hovered) {
+                            scenePoint = point.scenePosition
+                            root.hoverDay(dayCell.modelData.key)
+                          }
+                          onPointChanged: {
+                            var at = point.scenePosition
+                            if (hovered && root.cursorByKeys && (at.x !== scenePoint.x || at.y !== scenePoint.y))
+                              root.hoverDay(dayCell.modelData.key)
+                            scenePoint = at
+                          }
+                        }
+                        TapHandler {
+                          onTapped: root.service.selectDate(dayCell.modelData.year, dayCell.modelData.month, dayCell.modelData.day)
                         }
                         PanelToolTip {
-                          visible: dayMouse.containsMouse && (dayCell.dotCount > 0 || service.dateIsIncomplete(dayCell.modelData.key))
-                          text: !service.dateIsIncomplete(dayCell.modelData.key) ? FoamyI18n.t("Select this date to see events") : FoamyI18n.t("Calendar overview may be incomplete")
+                          visible: dayHover.hovered && (dayCell.dotCount > 0 || root.service.dateIsIncomplete(dayCell.modelData.key))
+                          text: !root.service.dateIsIncomplete(dayCell.modelData.key) ? FoamyI18n.t("Select this date to see events") : FoamyI18n.t("Calendar overview may be incomplete")
                           fontFamily: FoamyStyle.fontFamily
                         }
                       }
@@ -692,7 +722,7 @@ PanelKeyCatcher {
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onContainsMouseChanged: if (containsMouse)
-                  root.cursorKey = ""
+                  root.clearCursor()
                 onClicked: root.calendarRequested()
               }
               PanelToolTip {
@@ -735,7 +765,7 @@ PanelKeyCatcher {
           onRefreshClicked: service.refreshAgenda(true)
           onRefreshHovered: function (hovered) {
             if (hovered)
-              root.cursorKey = ""
+              root.clearCursor()
           }
 
           FoamyAction {
@@ -746,7 +776,7 @@ PanelKeyCatcher {
             tooltipText: FoamyI18n.t("Open calendar")
             onClicked: root.calendarRequested()
             onHoveredChanged: if (hovered)
-              root.cursorKey = ""
+              root.clearCursor()
           }
         }
       }

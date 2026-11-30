@@ -46,13 +46,28 @@ import harness  # noqa: E402
 # fails, as it does when nothing is copied.
 FAKEBIN = {
     "omarchy-cmd-present": (
-        '#!/bin/sh\nprintf "%s\\n" "$*" >>"$FOAMY_OUT/present"\n[ "$#" -eq 1 ] && [ "$1" = foamy-test-calendar ]\n'
+        '#!/bin/sh\nprintf "%s\\n" "$*" >>"$FOAMY_OUT/present"\n'
+        '[ "$#" -eq 1 ] || exit 1\n'
+        'case "$1" in\n'
+        "  foamy-test-calendar) exit 0 ;;\n"
+        "  foamy-slow-calendar) sleep 0.2; exit 0 ;;\n"
+        "  foamy-hang-calendar) sleep 10; exit 0 ;;\n"
+        "  *) exit 1 ;;\n"
+        "esac\n"
     ),
-    "omarchy-launch-or-focus": '#!/bin/sh\nprintf "%s\\n" "$*" >>"$FOAMY_OUT/launched"\n',
+    "omarchy-launch-or-focus": '#!/bin/sh\nprintf "%s\\n" "$*" >>"$FOAMY_OUT/launched"\nprintf "%s\\n" "$*" >"$FOAMY_OUT/launched-$1"\n',
+    "python3": '#!/bin/sh\nprintf "%s\\n" "$*" >>"$FOAMY_OUT/bare-python"\nexit 127\n',
     "wl-paste": "#!/bin/sh\nexit 1\n",
 }
 # Put first on the helper's PYTHONPATH: the worker's `import gi` finds this.
 FAKE_GI = 'def require_version(*_):\n    raise ValueError("no Evolution Data Server in tests")\n'
+# Records whether Python read PYTHONPATH while ClockService used its default
+# pythonCommand (which must pass `-I` and ignore PYTHONPATH).
+ISOLATION_PROBE = """import os
+if os.environ.get("FOAMY_VIA_TEST_PYTHON") != "1":
+    with open(os.environ["FOAMY_OUT"] + "/unisolated", "a") as handle:
+        handle.write("unisolated\\n")
+"""
 # For the teardown run: a worker that hangs (bounded) after it has written
 # its pid and its bridge's pid to $FOAMY_OUT/worker.
 HANGING_GI = """import os, time
@@ -66,10 +81,13 @@ def require_version(*_):
 # Stands in for coreutils timeout when Quickshell's kill lands before timeout
 # forwards it: the command stays in the wrapper's process group, and a
 # signal ends only the wrapper.
-SILENT_TIMEOUT = """#!/usr/bin/env python3
+SILENT_TIMEOUT = """#!/usr/bin/python3 -I
 import os, subprocess, sys
 os.setpgid(0, 0)
-sys.exit(subprocess.call(sys.argv[2:]))
+args = sys.argv[1:]
+while args and args[0].startswith("-"):
+    args = args[1:]
+sys.exit(subprocess.call(args[1:]))
 """
 # For the start-up run, beside the fake `gi`: Python imports sitecustomize
 # while it starts, before the helper's main(). The month refresh's bridge
@@ -192,6 +210,15 @@ def wait_clear_of_midnight(now=None):
 DIM_RED = str(KIT / "tests/fixtures/themes/dim-red.toml")
 
 
+def write_test_python(base):
+    """Wrapper for runs that inject fake `gi` via PYTHONPATH: drops `-I` when a
+    test opts into it so production's `/usr/bin/python3 -I` stays the default."""
+    wrapper = base / "test-python3"
+    wrapper.write_text('#!/bin/sh\n[ "${1:-}" = "-I" ] && shift\nFOAMY_VIA_TEST_PYTHON=1 exec /usr/bin/python3 "$@"\n')
+    wrapper.chmod(0o755)
+    return str(wrapper)
+
+
 def run(host, language, theme="dark"):
     wait_clear_of_midnight()
     shell = (Path(__file__).parent / "runtime/Runtime.qml").read_text()
@@ -200,10 +227,22 @@ def run(host, language, theme="dark"):
     )
     test.env["FOAMY_LANG"] = language
     test.env["FOAMY_DIM_RED"] = "1" if theme == DIM_RED else ""
+    test.env["FOAMY_TEST_PYTHON"] = write_test_python(test.base)
     fake_gi = test.base / "fakegi" / "gi"
     fake_gi.mkdir(parents=True)
     (fake_gi / "__init__.py").write_text(FAKE_GI)
+    (fake_gi.parent / "sitecustomize.py").write_text(ISOLATION_PROBE)
     test.env["PYTHONPATH"] = str(fake_gi.parent)
+    oslo = test.base / "zoneinfo/Europe/Oslo"
+    tokyo = test.base / "zoneinfo/Asia/Tokyo"
+    oslo.parent.mkdir(parents=True)
+    tokyo.parent.mkdir(parents=True)
+    oslo.write_bytes(b"TZif")
+    tokyo.write_bytes(b"TZif")
+    localtime = Path(test.env["FOAMY_OUT"]) / "localtime"
+    localtime.symlink_to(oslo)
+    test.env["FOAMY_TZ_FILE"] = str(localtime)
+    test.env["FOAMY_TZ_ALT"] = str(tokyo)
     seed_cache(test.env["XDG_CACHE_HOME"])
     # Many steps, each with its own 10 s limit.
     test.run(timeout=90)
@@ -236,6 +275,7 @@ def teardown(host):
     shell = (Path(__file__).parent / "runtime/Teardown.qml").read_text()
     fakebin = {**FAKEBIN, "timeout": SILENT_TIMEOUT}
     test = harness.Run(host, shell, plugin=ROOT, prefix="foamy-clock-teardown-", fakebin=fakebin)
+    test.env["FOAMY_TEST_PYTHON"] = write_test_python(test.base)
     fake_gi = test.base / "fakegi" / "gi"
     fake_gi.mkdir(parents=True)
     (fake_gi / "__init__.py").write_text(HANGING_GI)
@@ -264,6 +304,7 @@ def crash(host):
     (SIGKILL, as a crash): the real wrapper, the bridge and the worker go too."""
     shell = (Path(__file__).parent / "runtime/Teardown.qml").read_text()
     test = harness.Run(host, shell, plugin=ROOT, prefix="foamy-clock-crash-", fakebin=FAKEBIN)
+    test.env["FOAMY_TEST_PYTHON"] = write_test_python(test.base)
     fake_gi = test.base / "fakegi" / "gi"
     fake_gi.mkdir(parents=True)
     (fake_gi / "__init__.py").write_text(HANGING_GI)
@@ -303,6 +344,7 @@ def startup(host):
     shell = (Path(__file__).parent / "runtime/Teardown.qml").read_text()
     fakebin = {**FAKEBIN, "timeout": SILENT_TIMEOUT}
     test = harness.Run(host, shell, plugin=ROOT, prefix="foamy-clock-startup-", fakebin=fakebin)
+    test.env["FOAMY_TEST_PYTHON"] = write_test_python(test.base)
     site = test.base / "fakegi"
     (site / "gi").mkdir(parents=True)
     (site / "gi" / "__init__.py").write_text(FAKE_GI)
