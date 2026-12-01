@@ -113,6 +113,10 @@ QtObject {
   readonly property string agendaRangeKey: agendaRangeStartKey + ":" + agendaRangeEndKey
   readonly property string prefetchHorizonKey: today.getFullYear() + ":" + today.getMonth() + ":" + weekStart
 
+  // Opening the panel publishes its demand after the click requests today.
+  onDemandedChanged: if (demanded)
+    Qt.callLater(root.requestAgendaDate)
+
   onAgendaRangeKeyChanged: {
     root.calendarDates = ({})
     root.monthView = null
@@ -214,7 +218,7 @@ QtObject {
   }
 
   function requestAgendaDate() {
-    if (!root.agendaActive)
+    if (!root.agendaActive || !root.demanded)
       return
     root.showSelectedDay()
     if (cacheProcess.running || agendaProcess.running) {
@@ -324,7 +328,7 @@ QtObject {
   }
 
   function refreshAgenda(force) {
-    if (!root.agendaActive)
+    if (!root.agendaActive || !root.demanded)
       return
     if (agendaProcess.running || cacheProcess.running) {
       // The disk read ends in refreshAgenda(false), which takes this over.

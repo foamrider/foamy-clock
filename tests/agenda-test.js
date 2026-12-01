@@ -310,6 +310,29 @@ for (const source of ['agendaProcess', 'cacheProcess']) {
   })
 }
 
+for (const closeBefore of ['worker exit', 'cache exit']) {
+  test('closing the agenda before ' + closeBefore + ' postpones the zone refresh', () => {
+    const fx = service({backgroundRefresh: false, timeZoneName: 'Europe/Oslo'})
+    fx.root.refreshAgenda(true)
+    switchZone(fx, 'Asia/Tokyo')
+    fx.agendaProcess.running = false
+    callbacks(fx, 'agendaProcess').settle(true)
+    if (closeBefore === 'cache exit') {
+      fx.flush()
+      assert.equal(fx.cacheProcess.running, true)
+      fx.cacheProcess.running = false
+      callbacks(fx, 'cacheProcess').settle(true)
+    }
+    fx.root.demanded = false
+    fx.flush()
+    assert.equal(fx.cacheProcess.running, false, 'no replacement read while closed')
+    assert.equal(fx.agendaProcess.starts, 1, 'no replacement worker while closed')
+    fx.root.demanded = true
+    fx.root.requestAgendaDate()
+    assert.equal(fx.cacheProcess.running, true, 'reopening reads the new zone')
+  })
+}
+
 test('a timezone switch during closed-popup prefetch leaves the same month due', () => {
   const fx = service({timeZoneName: 'Europe/Oslo', activated: false, demanded: false})
   fx.root.schedulePrefetch()
