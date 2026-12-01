@@ -240,6 +240,7 @@ QtObject {
     }
     root.cacheProcessRangeStartKey = root.agendaRangeStartKey
     root.cacheProcessRangeEndKey = root.agendaRangeEndKey
+    root.agendaRequestCancelled = false
     root.cacheProcessPending = true
     cacheProcess.running = true
   }
@@ -504,6 +505,7 @@ QtObject {
       resolvedOnce = true
       root.timeZoneName = nextZone
       if (changed) {
+        root.resetAgendaView()
         root.calendarDates = ({})
         root.monthView = null
         root.pendingMonth = null
@@ -511,7 +513,15 @@ QtObject {
         root.prefetchAttempts = ({})
         root.today = new Date()
         root.now = root.today
-        if (root.agendaActive)
+        // The range can stay identical across zones. Ignore buffered output
+        // until the old process settles, then read the replacement month.
+        if (root.agendaProcess.running || root.cacheProcess.running) {
+          root.agendaRequestCancelled = true
+          if (root.agendaProcess.running)
+            root.agendaProcess.signal(15)
+          else
+            root.cacheProcess.signal(15)
+        } else if (root.agendaActive)
           Qt.callLater(root.requestAgendaDate)
       }
       if (root.timeZoneRefreshQueued && root.hasMembers)
@@ -549,17 +559,20 @@ QtObject {
     command: [root.cacheTimeoutCommand, "2s", "nice", "-n", "10", root.pythonCommand, "-I", root.helperPath, "--cached", "--range-start", root.cacheProcessRangeStartKey, "--range-end", root.cacheProcessRangeEndKey]
     stdout: SplitParser {
       onRead: data => {
-        root.applyAgendaPayload(data, root.cacheProcessRangeStartKey, root.cacheProcessRangeEndKey)
+        if (!root.agendaRequestCancelled && root.cacheProcessPending)
+          root.applyAgendaPayload(data, root.cacheProcessRangeStartKey, root.cacheProcessRangeEndKey)
       }
     }
     function settle() {
       if (!root.cacheProcessPending)
         return
       root.cacheProcessPending = false
+      var cancelled = root.agendaRequestCancelled
+      var zone = root.timeZoneName
       Qt.callLater(function () {
         if (!root.agendaActive)
           return
-        if (root.cacheProcessRangeStartKey !== root.agendaRangeStartKey || root.cacheProcessRangeEndKey !== root.agendaRangeEndKey)
+        if (cancelled || zone !== root.timeZoneName || root.cacheProcessRangeStartKey !== root.agendaRangeStartKey || root.cacheProcessRangeEndKey !== root.agendaRangeEndKey)
           root.requestAgendaDate()
         else
           root.refreshAgenda(false)
@@ -585,7 +598,7 @@ QtObject {
       "55s", "setpriv", "--pdeathsig", "TERM", "nice", "-n", "10", root.pythonCommand, "-I", root.helperPath, "--range-start", root.agendaProcessRangeStartKey, "--range-end", root.agendaProcessRangeEndKey, "--max-age", String(root.agendaForceRefresh ? 0 : root.agendaRefreshIntervalMs / 1000)].concat(root.agendaPrefetch ? ["--cache-only"] : [])
     stdout: SplitParser {
       onRead: data => {
-        if (root.agendaPrefetch)
+        if (root.agendaPrefetch || root.agendaRequestCancelled || !root.agendaProcessPending)
           return
         if (root.applyAgendaPayload(data, root.agendaProcessRangeStartKey, root.agendaProcessRangeEndKey))
           root.agendaPayloadApplied = true

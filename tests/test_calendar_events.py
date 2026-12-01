@@ -2,6 +2,7 @@
 
 import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -1560,6 +1561,90 @@ class CalendarEventsTest(unittest.TestCase):
         with patch.dict("os.environ", {"TZ": ":/etc/localtime"}), TemporaryDirectory() as directory:
             # read_cache must not raise even with an unusual TZ.
             self.assertEqual(CALENDAR_EVENTS.read_cache(Path(directory) / "missing.json")["views"], {})
+
+    def test_cached_cli_drops_events_if_the_zone_changes_after_the_disk_read(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"TZ": "Europe/Oslo", "XDG_CACHE_HOME": directory}),
+        ):
+            self.assertTrue(CALENDAR_EVENTS.store_view(self.payload(events=[self.event()])))
+            argv = [str(MODULE_PATH), "--cached", "--range-start", "2026-08-24", "--range-end", "2026-10-05"]
+
+            def switch_zone(*_args, **_kwargs):
+                os.environ["TZ"] = "Asia/Tokyo"
+
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(CALENDAR_EVENTS, "touch_view", switch_zone),
+                patch.object(CALENDAR_EVENTS, "emit_view") as output,
+            ):
+                self.assertEqual(CALENDAR_EVENTS.main(), 0)
+            month = output.call_args.args[0]
+            self.assertEqual((month["state"], month["events"]), ("error", []))
+
+    def test_worker_checks_its_own_zone_when_the_zone_changes_back_before_publication(self):
+        start, end = date(2026, 8, 24), date(2026, 10, 5)
+
+        def worker(command, **_kwargs):
+            # Drive the worker CLI with an empty registry in Tokyo. The bridge
+            # sees Oslo both before launch and after this worker exits.
+            output = io.BytesIO()
+            with (
+                patch.dict(os.environ, {"TZ": "Asia/Tokyo"}),
+                patch.dict(sys.modules, self.fake_gi([])),
+                patch.object(sys, "argv", command[command.index(str(MODULE_PATH)) :]),
+                patch.object(sys, "stdout", SimpleNamespace(buffer=output)),
+                patch.object(CALENDAR_EVENTS.resource, "setrlimit"),
+                patch.object(CALENDAR_EVENTS, "exit_with_parent"),
+            ):
+                status = CALENDAR_EVENTS.main()
+                return json.loads(output.getvalue()) if status == 0 else None
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"TZ": "Europe/Oslo"}),
+            patch.object(CALENDAR_EVENTS, "run_bounded_worker", worker),
+        ):
+            path = Path(directory) / "agenda.json"
+            shown = CALENDAR_EVENTS.refreshed_view(start, end, path)
+            self.assertEqual(shown["state"], "error", "the Tokyo worker reported a complete month for Oslo")
+            self.assertEqual(CALENDAR_EVENTS.cached_view(start, end, path)["state"], "missing")
+
+    def test_zone_switch_preserves_the_new_zones_cache(self):
+        start, end = date(2026, 8, 24), date(2026, 10, 5)
+
+        def check(switch_at):
+            with TemporaryDirectory() as directory:
+                path = Path(directory) / "agenda.json"
+                with patch.dict(os.environ, {"TZ": "Asia/Tokyo"}):
+                    self.assertTrue(CALENDAR_EVENTS.store_view(self.payload(events=[self.event(title="Tokyo")]), path))
+                saved = path.read_bytes()
+                lock = CALENDAR_EVENTS.cache_lock
+
+                def worker(*_args, **_kwargs):
+                    if switch_at == "worker":
+                        os.environ["TZ"] = "Asia/Tokyo"
+                    return self.payload(events=[self.event(title="Oslo")])
+
+                @contextlib.contextmanager
+                def acquire(target):
+                    if switch_at == "lock":
+                        os.environ["TZ"] = "Asia/Tokyo"
+                    with lock(target) as locked:
+                        yield locked
+
+                with (
+                    patch.dict(os.environ, {"TZ": "Europe/Oslo"}),
+                    patch.object(CALENDAR_EVENTS, "cache_lock", acquire),
+                    patch.object(CALENDAR_EVENTS, "run_bounded_worker", worker),
+                ):
+                    shown = CALENDAR_EVENTS.refreshed_view(start, end, path)
+                    self.assertEqual(path.read_bytes(), saved, "the previous worker overwrote Tokyo's view")
+                    self.assertNotIn("Oslo", [event["title"] for event in shown["events"]])
+
+        for switch_at in ("worker", "lock"):
+            with self.subTest(switch_at=switch_at):
+                check(switch_at)
 
     def test_cached_reads_never_rewrite_fresher_data(self):
         with TemporaryDirectory() as directory:

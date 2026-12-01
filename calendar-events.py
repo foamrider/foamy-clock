@@ -422,7 +422,7 @@ def fetch_source_events(
     return month.finish(), "unavailable" if callback_failed else ""
 
 
-def load_view(start: date, end: date) -> dict[str, Any]:
+def load_view(start: date, end: date, expected_zone: str | None = None) -> dict[str, Any]:
     if not 0 < (end - start).days <= MAX_QUERY_DAYS:
         raise ValueError("invalid calendar range")
     import gi
@@ -433,6 +433,9 @@ def load_view(start: date, end: date) -> dict[str, Any]:
     from gi.repository import ECal, EDataServer, ICalGLib
 
     zone = local_timezone()
+    # Use the same zone object for this check and the whole expansion.
+    if expected_zone is not None and str(zone) != expected_zone:
+        raise ValueError("calendar timezone changed before worker start")
     default_timezone = ical_timezone(ICalGLib, zone)
     start_time, end_time = (datetime.combine(day, time.min, zone) for day in (start, end))
     registry = EDataServer.SourceRegistry.new_sync(None)
@@ -613,10 +616,10 @@ def write_cache(cache: dict[str, Any], path: Path) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def read_cache(path: Path | None = None) -> dict[str, Any]:
+def read_cache(path: Path | None = None, *, zone: str | None = None) -> dict[str, Any]:
     empty = {"version": CACHE_VERSION, "zone": "", "views": {}}
     try:
-        empty["zone"] = str(local_timezone())
+        empty["zone"] = zone if zone is not None else str(local_timezone())
         with (path or default_cache_path()).open("rb") as handle:
             raw = handle.read(MAX_CACHE_BYTES + 1)
         if len(raw) > MAX_CACHE_BYTES:
@@ -643,13 +646,13 @@ def read_cache(path: Path | None = None) -> dict[str, Any]:
         return empty
 
 
-def cached_view(start: date, end: date, path: Path | None = None) -> dict[str, Any]:
-    payload = dict(read_cache(path)["views"].get(cache_key(start, end), base_payload(start, end)))
+def cached_view(start: date, end: date, path: Path | None = None, *, zone: str | None = None) -> dict[str, Any]:
+    payload = dict(read_cache(path, zone=zone)["views"].get(cache_key(start, end), base_payload(start, end)))
     payload["cached"] = True
     return payload
 
 
-def store_view(payload: dict[str, Any], path: Path | None = None) -> bool:
+def store_view(payload: dict[str, Any], path: Path | None = None, *, zone: str | None = None) -> bool:
     if not valid_payload(payload) or payload["state"] not in ("ok", "partial"):
         return False
     path = path or default_cache_path()
@@ -657,6 +660,9 @@ def store_view(payload: dict[str, Any], path: Path | None = None) -> bool:
         if not locked:
             return False
         cache = read_cache(path)
+        # A late writer must leave a newer zone's cache intact.
+        if zone is not None and cache["zone"] != zone:
+            return False
         views = cache["views"]
         # merge_month has already kept complete cached dates over partial fresh ones.
         key = cache_key(date.fromisoformat(payload["date"]), date.fromisoformat(payload["rangeEnd"]))
@@ -668,7 +674,7 @@ def store_view(payload: dict[str, Any], path: Path | None = None) -> bool:
     return True
 
 
-def touch_view(start: date, end: date, path: Path | None = None) -> bool:
+def touch_view(start: date, end: date, path: Path | None = None, *, zone: str | None = None) -> bool:
     """Move a cached view to the most-recently-used end, without rewriting its data.
 
     Only writes when the order changes, and re-reads under the lock, so a
@@ -676,7 +682,7 @@ def touch_view(start: date, end: date, path: Path | None = None) -> bool:
     """
     path = path or default_cache_path()
     key = cache_key(start, end)
-    views = read_cache(path)["views"]
+    views = read_cache(path, zone=zone)["views"]
     if key not in views or next(reversed(views)) == key:
         return False
     with cache_lock(path) as locked:
@@ -684,7 +690,7 @@ def touch_view(start: date, end: date, path: Path | None = None) -> bool:
             return False
         cache = read_cache(path)
         views = cache["views"]
-        if key not in views or next(reversed(views)) == key:
+        if (zone is not None and cache["zone"] != zone) or key not in views or next(reversed(views)) == key:
             return False
         views[key] = views.pop(key)
         write_cache(cache, path)
@@ -776,12 +782,16 @@ def emit_view(payload):
         print(raw.decode("utf-8"), flush=True)
 
 
-def refreshed_view(start: date, end: date, path: Path | None = None) -> dict[str, Any]:
+def refreshed_view(start: date, end: date, path: Path | None = None, *, zone: str | None = None) -> dict[str, Any]:
+    if zone is None:
+        zone = str(local_timezone())
     command = [
         sys.executable,
         *(["-I"] if sys.flags.isolated else []),
         str(Path(__file__).resolve()),
         "--worker",
+        "--worker-zone",
+        zone,
         "--range-start",
         start.isoformat(),
         "--range-end",
@@ -790,13 +800,13 @@ def refreshed_view(start: date, end: date, path: Path | None = None) -> dict[str
     fresh = run_bounded_worker(command, max_bytes=MAX_MONTH_BYTES)
     if fresh is None or fresh["date"] != start.isoformat() or fresh["rangeEnd"] != end.isoformat():
         fresh = base_payload(start, end, "error")
-    fresh = merge_month(fresh, cached_view(start, end, path))
+    fresh = merge_month(fresh, cached_view(start, end, path, zone=zone))
     try:
-        store_view(fresh, path)
+        store_view(fresh, path, zone=zone)
     except OSError:
         # A cache failure must not discard the usable live result.
         fresh["state"] = "partial" if fresh["state"] == "ok" else fresh["state"]
-    return fresh
+    return fresh if str(local_timezone()) == zone else base_payload(start, end, "error")
 
 
 def exit_with_parent() -> None:
@@ -826,6 +836,7 @@ def main() -> int:
     parser.add_argument("--range-start", type=date.fromisoformat, required=True)
     parser.add_argument("--range-end", type=date.fromisoformat, required=True)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--worker-zone", help=argparse.SUPPRESS)
     arguments = parser.parse_args()
     start, end = arguments.range_start, arguments.range_end
     if not 0 < (end - start).days <= MAX_QUERY_DAYS:
@@ -836,7 +847,7 @@ def main() -> int:
         resource.setrlimit(resource.RLIMIT_AS, (WORKER_MEMORY_BYTES, WORKER_MEMORY_BYTES))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         try:
-            payload = load_view(start, end)
+            payload = load_view(start, end, arguments.worker_zone)
         except Exception:
             payload = base_payload(start, end, "error")
         sys.stdout.buffer.write(encode(payload))
@@ -844,16 +855,17 @@ def main() -> int:
     # The bridge never imports GI. Disk reads, the worker's month response,
     # and every shell message have independent byte limits.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    cached = cached_view(start, end)
+    zone = str(local_timezone())
+    cached = cached_view(start, end, zone=zone)
     age = datetime.now().timestamp() - cached["updatedAt"]
     reusable = cached["state"] == "ok" and 0 <= age < min(86400, arguments.max_age)
-    payload = cached if arguments.cached or reusable else refreshed_view(start, end)
+    payload = cached if arguments.cached or reusable else refreshed_view(start, end, zone=zone)
     if (arguments.cached or reusable) and payload["state"] in ("ok", "partial"):
         try:
-            touch_view(start, end)
+            touch_view(start, end, zone=zone)
         except OSError:
             pass  # Cache access-order maintenance does not invalidate saved data.
-    if not valid_payload(payload):
+    if not valid_payload(payload) or str(local_timezone()) != zone:
         payload = base_payload(start, end, "error")
     if not arguments.cache_only:
         emit_view(payload)

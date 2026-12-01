@@ -55,6 +55,7 @@ function service(inputs = {}) {
   const agendaProcess = process()
   const deferred = []
   const root = {
+    agendaProcess, cacheProcess,
     activated: true, agendaEnabled: true, backgroundRefresh: true, demanded: true, monthsAhead: 3, weekStart: 1,
     today: new Date(2026, 8, 27), selectedDateKey: '2026-08-31',
     agendaRangeStartKey: SEPTEMBER.start, agendaRangeEndKey: SEPTEMBER.end,
@@ -259,6 +260,69 @@ test('a new visible month cancels the old request; a day click does not', () => 
   fx.show(OCTOBER)
   fx.root.requestAgendaDate()
   assert.equal(fx.signals, 1)
+})
+
+// Drive the service's actual parser and completion callbacks in a chosen order.
+// A signal to the fake process does not discard stdout already in its pipe.
+function callbacks(fx, name) {
+  const block = slice('ClockService.qml', '  property Process ' + name + ': Process {', '\n  }\n')
+  const settle = block.slice(block.indexOf('    function settle('), block.indexOf('    onExited:'))
+  const read = block.match(/onRead: ([\s\S]*?)\n    \}/u)?.[1] || 'null'
+  return vm.runInContext('(() => {' + settle + '; return {settle, read: ' + read + '}})()', fx.context)
+}
+
+function switchZone(fx, name) {
+  fx.root.timeZoneProcessPending = true
+  fx.context.timeZoneOutput = {text: '/usr/share/zoneinfo/' + name}
+  fx.context.resolvedOnce = true
+  callbacks(fx, 'timeZoneProcess').settle(true)
+}
+
+for (const source of ['agendaProcess', 'cacheProcess']) {
+  test('a timezone switch replaces an in-flight ' + source + ' for the same month', () => {
+    const fx = service({timeZoneName: 'Europe/Oslo', monthsAhead: 0})
+    const {settle, read} = callbacks(fx, source)
+    const old = month(fx)
+    if (source === 'agendaProcess') {
+      deliver(fx, old)
+      fx.root.refreshAgenda(true)
+    } else {
+      fx.root.requestAgendaDate()
+    }
+    read(wire(old)[0])
+    switchZone(fx, 'Asia/Tokyo')
+    fx.flush()
+    // The old zone's selected day clears even before the replacement returns.
+    assert.deepEqual(fx.titles(), [])
+    assert.ok(fx[source].signals > 0, 'obsolete process receives a stop signal')
+    for (const line of wire(old)) read(line)
+    assert.deepEqual(fx.titles(), [])
+    assert.deepEqual(plain(fx.root.calendarDates), {})
+    fx[source].running = false
+    settle(true)
+    fx.flush()
+    assert.equal(fx.cacheProcess.running, true, 'read the same range in the new zone')
+    assert.equal(fx.agendaProcess.running, false)
+    const replacement = month(fx, {events: [{id: 'new:1', title: 'Tokyo', color: ''}], on: {'2026-08-31': [0]}})
+    const cache = callbacks(fx, 'cacheProcess')
+    for (const line of wire(replacement)) cache.read(line)
+    assert.deepEqual(fx.titles(), ['Tokyo'])
+  })
+}
+
+test('a timezone switch during closed-popup prefetch leaves the same month due', () => {
+  const fx = service({timeZoneName: 'Europe/Oslo', activated: false, demanded: false})
+  fx.root.schedulePrefetch()
+  switchZone(fx, 'Asia/Tokyo')
+  fx.flush()
+  assert.ok(fx.signals > 0, 'obsolete background worker receives a stop signal')
+  fx.agendaProcess.running = false
+  callbacks(fx, 'agendaProcess').settle(true)
+  fx.flush()
+  assert.equal(fx.starts, 1, 'no foreground work while closed')
+  fx.root.schedulePrefetch()
+  assert.equal(fx.agendaProcess.starts, 2)
+  assert.equal(fx.root.agendaProcessRangeStartKey, SEPTEMBER.start)
 })
 
 test('output is ignored when the agenda is off', () => {
