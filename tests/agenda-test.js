@@ -293,6 +293,15 @@ test('prefetch covers this month and three ahead across a year end', () => {
   }
 })
 
+test('a deferred prefetch rechecks demand after the last popup closes', () => {
+  const fx = service({backgroundRefresh: false})
+  deliver(fx, month(fx))
+  fx.context.Qt.callLater(fx.root.schedulePrefetch)
+  fx.root.demanded = false
+  fx.flush()
+  assert.equal(fx.starts, 0)
+})
+
 test('months ahead (0-6) sets the horizon', () => {
   for (const [ahead, count] of [[0, 1], [1, 2], [6, 7]]) {
     const fx = service({monthsAhead: ahead})

@@ -263,7 +263,7 @@ QtObject {
 
   function schedulePrefetch() {
     var background = root.backgroundActive
-    if (!(root.agendaActive && root.monthIsCurrent()) && !background || cacheProcess.running || agendaProcess.running)
+    if (!(root.demanded && root.agendaActive && root.monthIsCurrent()) && !background || cacheProcess.running || agendaProcess.running)
       return
     var ranges = root.prefetchRanges(background ? new Date() : root.today)
     var attempts = ({})

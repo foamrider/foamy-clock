@@ -1151,7 +1151,7 @@ class CalendarEventsTest(unittest.TestCase):
         self.assertEqual(month["dates"]["2026-10-30"]["events"], [0])
         self.assertEqual(datetime.fromtimestamp(month["events"][0]["start"], ZoneInfo("Europe/Oslo")).hour, 9)
 
-    def fetch_series(self, occurrences, detached, cancelled=0, failing_lookup=False):
+    def fetch_series(self, occurrences, detached, cancelled=0, failing_lookup=None):
         """fetch_source_events over libecal as EDS 3.62 behaves for an
         occurrence moved out of the asked range: generate_instances_sync
         still yields the master's occurrence on the old date, and only the
@@ -1200,7 +1200,7 @@ class CalendarEventsTest(unittest.TestCase):
         def objects_for_uid(uid, _cancellable):
             self.assertFalse(generating, "a lookup inside generate_instances_sync's callback")
             lookups.append(uid)
-            if failing_lookup:
+            if uid == failing_lookup:
                 raise OSError("the calendar backend went away")
             master = component(None, written(datetime(2026, 11, 6, 10), "Europe/Oslo"))
             return True, [master, *(component(*instance) for instance in detached.get(uid, []))]
@@ -1322,13 +1322,25 @@ class CalendarEventsTest(unittest.TestCase):
                 self.assertEqual({key: self.titles(month, key) for key in shown}, shown)
                 self.assertEqual((month["state"], month["complete"], error), ("ok", True, ""))
 
-    def test_a_failed_lookup_of_moved_occurrences_is_never_a_full_result(self):
-        month, error, lookups = self.fetch_series([master("weekly", november(27, 10))], {}, failing_lookup=True)
-        self.assertEqual(lookups, ["weekly"])
-        self.assertEqual(error, "unavailable")
-        self.assertEqual(self.titles(month, "2026-11-27"), ["Weekly"])
-        self.assertEqual(month["dates"]["2026-11-27"]["state"], "partial")
-        self.assertFalse(month["complete"])
+    def test_a_failed_lookup_marks_only_its_series_dates_and_keeps_confirmed_moves(self):
+        occurrences = [
+            master("first", november(20, 10)),
+            master("second", november(27, 10)),
+            master("third", november(30, 10)),
+        ]
+        away = written(datetime(2027, 1, 15, 10), "Europe/Oslo")
+        moved = {
+            uid: [(written(datetime(2026, 11, day, 10), "Europe/Oslo"), away)]
+            for uid, day in [("first", 20), ("third", 30)]
+        }
+        month, error, lookups = self.fetch_series(occurrences, moved, failing_lookup="second")
+        self.assertEqual(lookups, ["first", "second", "third"])
+        self.assertEqual(error, "")
+        self.assertEqual(self.titles(month, "2026-11-20"), [])
+        self.assertEqual(self.titles(month, "2026-11-27"), ["Second"])
+        self.assertEqual(self.titles(month, "2026-11-30"), [])
+        self.assertEqual([key for key, day in month["dates"].items() if not day["complete"]], ["2026-11-27"])
+        self.assertEqual(month["state"], "partial")
 
     def test_lookups_do_not_spend_the_occurrence_budget(self):
         """MAX_OCCURRENCES counts the expansion only: a calendar that uses it
@@ -1605,16 +1617,17 @@ class CalendarEventsTest(unittest.TestCase):
                 os.close(holder)
             self.assertTrue(CALENDAR_EVENTS.store_view(self.payload(), path))
 
-    def test_writing_the_cache_deletes_legacy_versions(self):
+    def test_writing_the_cache_preserves_files_at_legacy_paths(self):
         with TemporaryDirectory() as directory:
             folder = Path(directory)
-            for name in ("agenda-v1.json", "agenda-v2.json", "notes.json"):
-                (folder / name).write_text("{}")
+            notes = folder / "agenda-v1.json"
+            notes.write_text('{"notes": "edited"}')
+            alias = folder / "agenda-v2.json"
+            alias.symlink_to(notes)
             path = folder / f"agenda-v{CALENDAR_EVENTS.CACHE_VERSION}.json"
             self.assertTrue(CALENDAR_EVENTS.store_view(self.payload(), path))
-            self.assertEqual(
-                sorted(p.name for p in folder.iterdir() if not p.name.startswith(".")), ["agenda-v3.json", "notes.json"]
-            )
+            self.assertTrue(alias.is_symlink())
+            self.assertEqual(notes.read_text(), '{"notes": "edited"}')
 
     def test_isolated_bridge_keeps_worker_isolated(self):
         start, end = date(2026, 8, 31), date(2026, 10, 12)

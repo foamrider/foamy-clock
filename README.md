@@ -114,8 +114,8 @@ can prevent complete coverage.
 
 The cache lives at `$XDG_CACHE_HOME/foamy-clock/agenda-v3.json` (default:
 `~/.cache/foamy-clock/agenda-v3.json`). Writes are serialized with a lock file
-beside it, and older `agenda-v1.json`/`agenda-v2.json` caches are deleted on the
-next write. Event times without a time zone ("floating") are read in your local
+beside it. Older `agenda-v1.json` and `agenda-v2.json` files may contain
+event titles and locations. You can review and remove them manually. Event times without a time zone ("floating") are read in your local
 zone (`TZ`, or `/etc/localtime`; `TZ=:/etc/localtime` and absolute paths work). Calendar accounts and events remain
 managed by Evolution.
 

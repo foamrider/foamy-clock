@@ -268,7 +268,7 @@ def component_time(when: Any, client: Any, default_timezone: Any, ecal: Any) -> 
 def detached_recurrences(client: Any, uid: str, budget: int, default_timezone: Any, ecal: Any) -> tuple[set, int, bool]:
     """The RECURRENCE-IDs of a recurring event's moved occurrences, as instants
     (all-day ones as ISO dates); the components spent, the lookup counting
-    one; and whether they all fitted in `budget`.
+    one; and whether the whole series was checked within `budget`.
 
     A detached instance whose own start is its RECURRENCE-ID was edited in
     place (renamed), and one without a start the expansion does not place:
@@ -276,19 +276,25 @@ def detached_recurrences(client: Any, uid: str, budget: int, default_timezone: A
     """
     if budget < 1:
         return set(), 0, False
-    _, components = client.get_objects_for_uid_sync(uid, None)
     spent = 1
     recurrences = set()
-    for component in components:
-        spent += 1
-        if spent > budget:
+    try:
+        ok, components = client.get_objects_for_uid_sync(uid, None)
+        if not ok:
             return recurrences, spent, False
-        recurid, start = component.get_recurid(), component.get_dtstart()
-        if recurid is None or start is None:
-            continue
-        recurrence = component_time(recurid.get_datetime(), client, default_timezone, ecal)
-        if component_time(start, client, default_timezone, ecal) != recurrence:
-            recurrences.add(recurrence)
+        for component in components:
+            if spent == budget:
+                return recurrences, spent, False
+            spent += 1
+            recurid, start = component.get_recurid(), component.get_dtstart()
+            if recurid is None or start is None:
+                continue
+            recurrence = component_time(recurid.get_datetime(), client, default_timezone, ecal)
+            if component_time(start, client, default_timezone, ecal) != recurrence:
+                recurrences.add(recurrence)
+    except Exception:
+        # GI can fail during the lookup or while resolving a component's time.
+        return recurrences, spent, False
     return recurrences, spent, True
 
 
@@ -300,21 +306,19 @@ def moved_occurrences(client: Any, found: list, default_timezone: Any, ecal: Any
     the instance's own time lies in the asked range, so an occurrence moved
     out of the range still shows on its old date. One lookup per recurring
     event, after the expansion, finds the detached instances wherever they
-    lie. Once the lookups have read MAX_LOOKUP_COMPONENTS components, the
-    events not yet checked are shown as they are, their dates marked
-    incomplete.
+    lie. When a lookup fails or the source exhausts MAX_LOOKUP_COMPONENTS,
+    keep confirmed moves and mark the dates of unchecked series incomplete.
     """
     moved = set()
     budget = MAX_LOOKUP_COMPONENTS
-    events = list(dict.fromkeys(uid for *_, uid, _ in found if uid))
-    for position, uid in enumerate(events):
+    unchecked = set()
+    for uid in dict.fromkeys(uid for *_, uid, _ in found if uid):
         recurrences, spent, complete = detached_recurrences(client, uid, budget, default_timezone, ecal)
         budget -= spent
         moved.update((uid, recurrence) for recurrence in recurrences)
         if not complete:
-            unchecked = set(events[position:])
-            return moved, [key for _, keys, _, series, _ in found if series in unchecked for key in keys]
-    return moved, []
+            unchecked.add(uid)
+    return moved, [key for _, keys, _, series, _ in found if series in unchecked for key in keys]
 
 
 def fetch_source_events(
@@ -599,14 +603,6 @@ def cache_lock(path: Path):
         os.close(descriptor)
 
 
-def remove_legacy_caches(path: Path) -> None:
-    """Older cache versions hold event titles and locations; never keep them."""
-    for old in path.parent.glob("agenda-v*.json"):
-        match = re.fullmatch(r"agenda-v(\d+)\.json", old.name)
-        if match and int(match.group(1)) < CACHE_VERSION:
-            old.unlink(missing_ok=True)
-
-
 def write_cache(cache: dict[str, Any], path: Path) -> None:
     descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".agenda-")
     try:
@@ -615,7 +611,6 @@ def write_cache(cache: dict[str, Any], path: Path) -> None:
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
-    remove_legacy_caches(path)
 
 
 def read_cache(path: Path | None = None) -> dict[str, Any]:
