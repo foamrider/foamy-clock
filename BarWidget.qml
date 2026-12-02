@@ -35,6 +35,8 @@ BarWidget {
   readonly property string settingsError: prefs.error !== "" ? tr(prefs.error) : ""
   readonly property bool saving: prefs.busy
   readonly property bool canRetry: prefs.canRetry
+  // For the settings page's dropdowns, which end a pick this queue refuses.
+  readonly property FoamyPrefsQueue queue: prefs
 
   // Inline when the host allows it (instant, no process), else one
   // `omarchy bar set` at a time; the newest value per key wins.
@@ -71,7 +73,7 @@ BarWidget {
     displayDate = new Date()
     // The shared state refreshes once, from the leader (an explicit request).
     if (member.isLeader)
-      ClockService.refresh()
+      ClockService.refresh(root.opened || ClockService.activated)
   }
 
   function cycleFormat() {
@@ -177,13 +179,6 @@ BarWidget {
     when: member.isLeader
     restoreMode: Binding.RestoreNone
   }
-  Binding {
-    target: ClockService
-    property: "demanded"
-    value: member.demanded
-    when: member.isLeader
-    restoreMode: Binding.RestoreNone
-  }
 
   FoamyWallClock {
     id: clock
@@ -231,6 +226,48 @@ BarWidget {
     function toggle(): void {
       root.togglePanel()
     }
+  }
+
+  // `omarchy-menu-timezone` (middle-click) and stock shortcuts call
+  // `omarchy-shell -q omarchy.clock refresh` / `toggle`; claim that route
+  // while this replacement is active.
+  FoamyIpc {
+    id: omarchyClockIpc
+    target: "omarchy.clock"
+    enabled: member.isLeader
+
+    function settings(): void {
+      root.openSettings()
+    }
+    function refresh(): void {
+      root.broadcast("refresh")
+    }
+    function cycleFormat(): void {
+      root.cycleFormat()
+    }
+    function toggleWeekStart(): void {
+      root.toggleWeekStart()
+    }
+    function open(): void {
+      root.open()
+    }
+    function close(): void {
+      root.close()
+    }
+    function show(): void {
+      root.open()
+    }
+    function hide(): void {
+      root.close()
+    }
+    function toggle(): void {
+      root.togglePanel()
+    }
+  }
+
+  FoamyIpcPreference {
+    handler: omarchyClockIpc
+    active: member.isLeader
   }
 
   WidgetButton {

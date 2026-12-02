@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -49,10 +50,6 @@ Panel {
   }
   function closeSettings() {
     settingsState.hide()
-    Qt.callLater(function () {
-      if (popup.bodyItem)
-        popup.bodyItem.forceActiveFocus()
-    })
   }
   onOpenedChanged: if (!opened)
     launchError = ""
@@ -98,25 +95,46 @@ Panel {
       root.bar.centerHoverRevealSuppressed = value
   }
 
+  readonly property alias calendarLaunchProcess: calendarLaunch
+
   function openCalendar() {
-    if (!calendarLaunch.running)
-      calendarLaunch.running = true
+    if (calendarLaunch.inFlight || calendarLaunch.running)
+      return
+    var cmd = String(root.preference("calendarApp"))
+    calendarLaunch.checkedApp = cmd
+    calendarLaunch.inFlight = true
+    calendarLaunch.command = [calendarLaunch.timeoutCommand, "--kill-after=1s", calendarLaunch.launchTimeout, "omarchy-cmd-present", cmd]
+    calendarLaunch.running = true
   }
 
   Process {
     id: calendarLaunch
+    property string timeoutCommand: "timeout"
+    property string launchTimeout: "5s"
+    property string checkedApp: ""
+    property bool inFlight: false
     // Check PATH first (Omarchy's `command -v` check, the name as an
     // argument); detach the app so its lifetime is independent of this
     // popup. The name is a bare command (Preferences.js pattern): it reaches
     // an `eval` inside omarchy-launch-or-focus.
-    command: ["omarchy-cmd-present", root.preference("calendarApp")]
-    onExited: function (exitCode) {
-      root.launchError = exitCode === 0 ? "" : FoamyI18n.t("Calendar app could not be started.")
-      if (exitCode === 0) {
-        Quickshell.execDetached(["omarchy-launch-or-focus", root.preference("calendarApp")])
+    function settle(ok) {
+      if (!inFlight)
+        return
+      var app = checkedApp
+      checkedApp = ""
+      inFlight = false
+      root.launchError = ok ? "" : FoamyI18n.t("Calendar app could not be started.")
+      if (ok && app !== "") {
+        Quickshell.execDetached(["omarchy-launch-or-focus", app])
         root.close()
       }
     }
+    // exitStatus 0 is QProcess::NormalExit (Process does not expose the enum).
+    onExited: function (exitCode, exitStatus) {
+      settle(exitStatus === 0 && exitCode === 0)
+    }
+    onRunningChanged: if (!running)
+      settle(false)
   }
 
   FoamyPopup {
@@ -141,6 +159,7 @@ Panel {
         saving: root.hostWidget ? root.hostWidget.saving : false
         settingsError: root.hostWidget ? root.hostWidget.settingsError : ""
         retryable: root.hostWidget ? root.hostWidget.canRetry : false
+        queue: root.hostWidget ? root.hostWidget.queue : null
         launchError: root.launchError
         onCloseRequestedByView: root.editingSettings ? root.closeSettings() : root.close()
         onSettingsRequested: root.openSettings()

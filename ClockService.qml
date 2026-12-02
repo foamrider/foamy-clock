@@ -27,11 +27,14 @@ QtObject {
   property int refreshMinutes: 30
   property int weekStart: 1
   property bool showSeconds: true
-  // Some popup is open (FoamyMember demand).
-  property bool demanded: false
-  // Set by activate() on the first popup open; never cleared.
+  // Active bar membership and open-popup demand come from FoamyShared directly
+  // so removing the last BarWidget stops timers and helpers instead of leaving
+  // RestoreNone values running in the singleton.
+  readonly property bool hasMembers: FoamyShared.memberCount("clock") > 0
+  readonly property bool demanded: FoamyShared.demandCount("clock") > 0
+  // Set by activate() on the first popup open; cleared when the last bar widget leaves.
   property bool activated: false
-  readonly property bool agendaActive: activated && agendaEnabled
+  readonly property bool agendaActive: hasMembers && activated && agendaEnabled
   // Background updates: with every popup closed, the month prefetch keeps
   // this month and the months ahead fresh on disk (no event data reaches the
   // shell), so opening shows current events. Off: nothing polls while closed.
@@ -39,11 +42,21 @@ QtObject {
   // Months loaded ahead of the current one (0-6): with it, at most seven
   // prefetched months, inside the helper's eight-view disk cache.
   property int monthsAhead: 3
-  readonly property bool backgroundActive: agendaEnabled && backgroundRefresh && !demanded
+  readonly property bool backgroundActive: hasMembers && agendaEnabled && backgroundRefresh && !demanded
 
   // The agenda list scrolls back to the top when its day is replaced.
   signal agendaReset
 
+  // System Python 3, isolated from user site/PYTHONPATH so mise/uv/pyenv on
+  // PATH cannot shadow Arch's python-gobject / libecal bindings.
+  property string pythonCommand: "/usr/bin/python3"
+  property string localtimePath: "/etc/localtime"
+  property string cacheTimeoutCommand: "timeout"
+  property string agendaSetprivCommand: "setpriv"
+  property bool timeZoneProcessPending: false
+  property bool timeZoneRefreshQueued: false
+  property bool cacheProcessPending: false
+  property bool agendaProcessPending: false
   readonly property string helperPath: decodeURIComponent(Qt.resolvedUrl("calendar-events.py").toString().replace(/^file:\/\//, ""))
 
   // ---- Today and the shown month. FoamyWallClock keeps this honest across
@@ -75,12 +88,8 @@ QtObject {
   property int pendingMonthBytes: 0
   property int pendingMonthChunks: 0
   property string agendaState: "loading"
-  property string agendaMessage: ""
-  property string overviewState: "missing"
-  property string agendaDateKey: ""
   property int selectedCalendars: 0
   property double lastAgendaRefreshMs: 0
-  property bool agendaCached: false
   property string agendaProcessRangeStartKey: ""
   property string agendaProcessRangeEndKey: ""
   property string cacheProcessRangeStartKey: ""
@@ -104,11 +113,14 @@ QtObject {
   readonly property string agendaRangeKey: agendaRangeStartKey + ":" + agendaRangeEndKey
   readonly property string prefetchHorizonKey: today.getFullYear() + ":" + today.getMonth() + ":" + weekStart
 
+  // Opening the panel publishes its demand after the click requests today.
+  onDemandedChanged: if (demanded)
+    Qt.callLater(root.requestAgendaDate)
+
   onAgendaRangeKeyChanged: {
     root.calendarDates = ({})
     root.monthView = null
     root.pendingMonth = null
-    root.overviewState = "missing"
     Qt.callLater(root.requestAgendaDate)
   }
   onPrefetchHorizonKeyChanged: {
@@ -125,7 +137,6 @@ QtObject {
     root.calendarDates = ({})
     root.monthView = null
     root.pendingMonth = null
-    root.overviewState = "missing"
     if (!agendaEnabled && agendaProcess.running) {
       root.agendaRequestCancelled = true
       agendaProcess.signal(15)
@@ -137,6 +148,21 @@ QtObject {
     if (agendaEnabled)
       Qt.callLater(root.requestAgendaDate)
   }
+  onHasMembersChanged: {
+    if (hasMembers)
+      return
+    root.activated = false
+    root.agendaRefreshPending = false
+    root.timeZoneRefreshQueued = false
+    if (agendaProcess.running) {
+      root.agendaRequestCancelled = true
+      agendaProcess.signal(15)
+    }
+    if (cacheProcess.running)
+      cacheProcess.running = false
+    if (timeZoneProcess.running)
+      timeZoneProcess.running = false
+  }
 
   // First popup open: from here on the agenda may query Evolution.
   function activate() {
@@ -145,13 +171,28 @@ QtObject {
     root.activated = true
   }
 
-  // Called on every popup open: today, the zone label and the agenda.
-  function refresh() {
-    root.activate()
+  function startTimeZoneRead() {
+    if (timeZoneProcess.running) {
+      root.timeZoneRefreshQueued = true
+      return
+    }
+    root.timeZoneRefreshQueued = false
+    root.timeZoneProcessPending = true
+    timeZoneProcess.running = true
+  }
+
+  // Called on popup open and explicit refresh: today, the zone label and
+  // (once activated) the agenda.
+  function refresh(activateNow) {
+    if (!root.hasMembers)
+      return
+    if (activateNow !== false)
+      root.activate()
+    else
+      root.prefetchAttempts = ({})
     root.today = new Date()
     root.now = root.today
-    if (!timeZoneProcess.running)
-      timeZoneProcess.running = true
+    root.startTimeZoneRead()
     root.goToToday()
   }
 
@@ -171,15 +212,13 @@ QtObject {
       return false
     root.agendaEvents = day.events.map(index => month.events[index])
     root.agendaState = day.state
-    root.agendaDateKey = root.selectedDateKey
     root.selectedCalendars = month.selectedCalendars
     root.lastAgendaRefreshMs = day.updatedAt * 1000
-    root.agendaCached = month.cached || day.cached
     return true
   }
 
   function requestAgendaDate() {
-    if (!root.agendaActive)
+    if (!root.agendaActive || !root.demanded)
       return
     root.showSelectedDay()
     if (cacheProcess.running || agendaProcess.running) {
@@ -205,6 +244,8 @@ QtObject {
     }
     root.cacheProcessRangeStartKey = root.agendaRangeStartKey
     root.cacheProcessRangeEndKey = root.agendaRangeEndKey
+    root.agendaRequestCancelled = false
+    root.cacheProcessPending = true
     cacheProcess.running = true
   }
 
@@ -227,7 +268,7 @@ QtObject {
 
   function schedulePrefetch() {
     var background = root.backgroundActive
-    if (!(root.agendaActive && root.monthIsCurrent()) && !background || cacheProcess.running || agendaProcess.running)
+    if (!(root.demanded && root.agendaActive && root.monthIsCurrent()) && !background || cacheProcess.running || agendaProcess.running)
       return
     var ranges = root.prefetchRanges(background ? new Date() : root.today)
     var attempts = ({})
@@ -256,6 +297,7 @@ QtObject {
       root.agendaForceRefresh = false
       root.agendaProcessRangeStartKey = range.start
       root.agendaProcessRangeEndKey = range.end
+      root.agendaProcessPending = true
       agendaProcess.running = true
       return
     }
@@ -282,14 +324,11 @@ QtObject {
     root.agendaReset()
     root.agendaEvents = []
     root.agendaState = "loading"
-    root.agendaMessage = ""
-    root.agendaDateKey = ""
     root.lastAgendaRefreshMs = 0
-    root.agendaCached = false
   }
 
   function refreshAgenda(force) {
-    if (!root.agendaActive)
+    if (!root.agendaActive || !root.demanded)
       return
     if (agendaProcess.running || cacheProcess.running) {
       // The disk read ends in refreshAgenda(false), which takes this over.
@@ -323,10 +362,11 @@ QtObject {
     root.agendaProcessRangeEndKey = root.agendaRangeEndKey
     if (root.agendaEvents.length === 0 && root.lastAgendaRefreshMs <= 0)
       root.agendaState = "loading"
+    root.agendaProcessPending = true
     agendaProcess.running = true
   }
 
-  function applyAgendaPayload(raw, fromCache, rangeStart, rangeEnd) {
+  function applyAgendaPayload(raw, rangeStart, rangeEnd) {
     if (!root.agendaEnabled || rangeStart !== root.agendaRangeStartKey || rangeEnd !== root.agendaRangeEndKey)
       return false
     try {
@@ -342,7 +382,6 @@ QtObject {
           return false
         root.pendingMonth = payload
         root.pendingMonth.events = []
-        root.pendingMonth.cached = fromCache || payload.cached
         root.pendingMonthBytes = String(raw).length
         root.pendingMonthChunks = 0
         return false
@@ -389,7 +428,6 @@ QtObject {
       }
       root.monthView = month
       root.calendarDates = dates
-      root.overviewState = month.state
       root.showSelectedDay()
       return true
     } catch (error) {
@@ -403,7 +441,11 @@ QtObject {
     return Array.isArray(dots) ? dots : []
   }
 
+  // A date the agenda could not load. With the agenda off no date is loaded
+  // on purpose, so none is incomplete.
   function dateIsIncomplete(key) {
+    if (!root.agendaEnabled)
+      return false
     var day = root.monthIsCurrent() ? root.monthView.dates[key] : null
     return !day || day.state !== "ok"
   }
@@ -448,29 +490,61 @@ QtObject {
     moveMonth(delta * 12)
   }
 
-  // Resolve the system's IANA zone when opened, including timezone changes
-  // made from the bar. A non-zoneinfo localtime file uses Qt's zone label.
+  // Resolve the system's IANA zone when opened or refreshed, including
+  // timezone changes made from the bar. A non-zoneinfo localtime file uses
+  // Qt's zone label.
   property Process timeZoneProcess: Process {
-    command: ["readlink", "-f", "/etc/localtime"]
+    property bool resolvedOnce: false
+    command: ["timeout", "--kill-after=1s", "2s", "readlink", "-f", root.localtimePath]
     stdout: StdioCollector {
-      onStreamFinished: {
-        var match = String(text).trim().match(/\/zoneinfo\/(.+)$/)
-        root.timeZoneName = match ? match[1] : ""
+      id: timeZoneOutput
+    }
+    function settle(ok) {
+      if (!root.timeZoneProcessPending)
+        return
+      root.timeZoneProcessPending = false
+      var match = ok ? String(timeZoneOutput.text || "").trim().match(/\/zoneinfo\/(.+)$/) : null
+      var nextZone = match ? match[1] : ""
+      var changed = resolvedOnce && nextZone !== root.timeZoneName
+      resolvedOnce = true
+      root.timeZoneName = nextZone
+      if (changed) {
+        root.resetAgendaView()
+        root.calendarDates = ({})
+        root.monthView = null
+        root.pendingMonth = null
+        root.lastAgendaRangeRefreshMs = 0
+        root.prefetchAttempts = ({})
+        root.today = new Date()
+        root.now = root.today
+        // The range can stay identical across zones. Ignore buffered output
+        // until the old process settles, then read the replacement month.
+        if (root.agendaProcess.running || root.cacheProcess.running) {
+          root.agendaRequestCancelled = true
+          if (root.agendaProcess.running)
+            root.agendaProcess.signal(15)
+          else
+            root.cacheProcess.signal(15)
+        } else if (root.agendaActive)
+          Qt.callLater(root.requestAgendaDate)
       }
+      if (root.timeZoneRefreshQueued && root.hasMembers)
+        Qt.callLater(root.startTimeZoneRead)
     }
-    onExited: function (exitCode) {
-      if (exitCode !== 0)
-        root.timeZoneName = ""
+    onExited: function (exitCode, exitStatus) {
+      settle(exitStatus === 0 && exitCode === 0)
     }
+    onRunningChanged: if (!running)
+      settle(false)
   }
 
   // Ticks only while a popup is open: seconds when the popup shows them,
   // else minutes (for "Updated N minutes ago", ongoing events and midnight).
   property FoamyWallClock clock: FoamyWallClock {
-    enabled: root.demanded
+    enabled: root.hasMembers && root.demanded
     step: root.showSeconds ? 1000 : 60000
     onDateChanged: {
-      if (!root.demanded)
+      if (!root.hasMembers || !root.demanded)
         return
       root.now = date
       if (Model.keyForDate(date) === String(root.todayKey))
@@ -486,47 +560,73 @@ QtObject {
   }
 
   property Process cacheProcess: Process {
-    command: ["timeout", "2s", "nice", "-n", "10", "python3", root.helperPath, "--cached", "--range-start", root.cacheProcessRangeStartKey, "--range-end", root.cacheProcessRangeEndKey]
+    command: [root.cacheTimeoutCommand, "2s", "nice", "-n", "10", root.pythonCommand, "-I", root.helperPath, "--cached", "--range-start", root.cacheProcessRangeStartKey, "--range-end", root.cacheProcessRangeEndKey]
     stdout: SplitParser {
       onRead: data => {
-        root.applyAgendaPayload(data, true, root.cacheProcessRangeStartKey, root.cacheProcessRangeEndKey)
+        if (!root.agendaRequestCancelled && root.cacheProcessPending)
+          root.applyAgendaPayload(data, root.cacheProcessRangeStartKey, root.cacheProcessRangeEndKey)
       }
     }
-    onExited: Qt.callLater(function () {
-      if (!root.agendaActive)
+    function settle() {
+      if (!root.cacheProcessPending)
         return
-      if (root.cacheProcessRangeStartKey !== root.agendaRangeStartKey || root.cacheProcessRangeEndKey !== root.agendaRangeEndKey)
-        root.requestAgendaDate()
-      else {
-        root.refreshAgenda(false)
-      }
-    })
+      root.cacheProcessPending = false
+      var cancelled = root.agendaRequestCancelled
+      var zone = root.timeZoneName
+      Qt.callLater(function () {
+        if (!root.agendaActive)
+          return
+        if (cancelled || zone !== root.timeZoneName || root.cacheProcessRangeStartKey !== root.agendaRangeStartKey || root.cacheProcessRangeEndKey !== root.agendaRangeEndKey)
+          root.requestAgendaDate()
+        else
+          root.refreshAgenda(false)
+      })
+    }
+    onExited: settle()
+    // Without exited() before it (missing or non-executable command),
+    // Quickshell only flips running -> false.
+    onRunningChanged: if (!running)
+      settle()
   }
 
   property Process agendaProcess: Process {
-    command: ["timeout",
+    // `timeout` keeps the helper in a process group of its own. If the shell
+    // dies without stopping it (a crash), setpriv's parent-death signal makes
+    // timeout pass SIGTERM on to the bridge and its worker. A reload or an
+    // exit stops only `timeout`: the second setpriv gives the bridge its own
+    // parent-death signal before Python starts, so a stop that lands while
+    // the bridge is still starting reaches it too (the helper sets the
+    // signal again in main(), and for its worker).
+    command: [root.agendaSetprivCommand, "--pdeathsig", "TERM", "timeout",
       // One month worker has a 45-second deadline; also bound the bridge.
-      "55s", "nice", "-n", "10", "python3", root.helperPath, "--range-start", root.agendaProcessRangeStartKey, "--range-end", root.agendaProcessRangeEndKey, "--max-age", String(root.agendaForceRefresh ? 0 : root.agendaRefreshIntervalMs / 1000)].concat(root.agendaPrefetch ? ["--cache-only"] : [])
+      "55s", "setpriv", "--pdeathsig", "TERM", "nice", "-n", "10", root.pythonCommand, "-I", root.helperPath, "--range-start", root.agendaProcessRangeStartKey, "--range-end", root.agendaProcessRangeEndKey, "--max-age", String(root.agendaForceRefresh ? 0 : root.agendaRefreshIntervalMs / 1000)].concat(root.agendaPrefetch ? ["--cache-only"] : [])
     stdout: SplitParser {
       onRead: data => {
-        if (root.agendaPrefetch)
+        if (root.agendaPrefetch || root.agendaRequestCancelled || !root.agendaProcessPending)
           return
-        if (root.applyAgendaPayload(data, false, root.agendaProcessRangeStartKey, root.agendaProcessRangeEndKey))
+        if (root.applyAgendaPayload(data, root.agendaProcessRangeStartKey, root.agendaProcessRangeEndKey))
           root.agendaPayloadApplied = true
       }
     }
-    onExited: function (exitCode) {
+    function settle(ok) {
+      if (!root.agendaProcessPending)
+        return
+      root.agendaProcessPending = false
       if (root.agendaPrefetch) {
         if (root.agendaActive || root.backgroundActive)
           root.finishPrefetch()
-        else
+        else {
+          root.agendaRequestCancelled = false
           root.agendaPrefetch = false
+        }
         return
       }
-      if (!root.agendaActive)
-        return
-      var completedRangeKey = root.agendaProcessRangeStartKey + ":" + root.agendaProcessRangeEndKey
       root.pendingMonth = null
+      if (!root.agendaActive) {
+        root.agendaRequestCancelled = false
+        return
+      }
+      var completedRangeKey = root.agendaProcessRangeStartKey + ":" + root.agendaProcessRangeEndKey
       if (root.agendaRequestCancelled || completedRangeKey !== root.agendaRangeKey) {
         root.agendaRequestCancelled = false
         Qt.callLater(root.requestAgendaDate)
@@ -534,12 +634,15 @@ QtObject {
       }
       root.lastAgendaRangeKey = completedRangeKey
       root.lastAgendaRangeRefreshMs = Date.now()
-      if (!root.agendaPayloadApplied) {
-        root.overviewState = "partial"
+      if (!ok || !root.agendaPayloadApplied)
         root.agendaState = root.lastAgendaRefreshMs > 0 ? "partial" : "error"
-      }
       Qt.callLater(root.schedulePrefetch)
     }
+    onExited: function (exitCode, exitStatus) {
+      settle(exitStatus === 0 && exitCode === 0)
+    }
+    onRunningChanged: if (!running)
+      settle(false)
   }
 
   // The refresh timer runs only while a popup is open (reopening refreshes
