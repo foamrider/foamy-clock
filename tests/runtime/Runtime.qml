@@ -895,7 +895,7 @@ ShellRoot {
     var selected = service.selectedDateKey
     var zone = service.timeZoneName
     var localtime = service.localtimePath
-    service.localtimePath = Quickshell.env("FOAMY_OUT") + "/missing-directory/localtime"
+    service.localtimePath = Quickshell.env("FOAMY_OUT") + "/missing-localtime"
     var agendaBefore = agendaStarts.length
     var cacheBefore = cacheStarts.length
     service.now = new Date(2000, 0, 1)
@@ -914,10 +914,28 @@ ShellRoot {
       eq(agendaStarts.length, agendaBefore, "an open resync with no zone change starts no agenda run")
       eq(cacheStarts.length, cacheBefore, "nor a cache read")
       eq(service.viewMonth, viewMonth, "the browsed month still stays")
-      ipc("close")
+      // A missing zoneinfo target has an existing parent. readlink -f
+      // calls that a success, even though there is no timezone file.
+      service.localtimePath = Quickshell.env("FOAMY_OUT") + "/dangling-zone"
+      var oldToday = new Date()
+      oldToday.setDate(oldToday.getDate() - 1)
+      service.today = oldToday
+      var picked = new Date(oldToday)
+      picked.setDate(oldToday.getDate() === 10 ? 11 : 10)
+      service.selectDate(picked.getFullYear(), picked.getMonth(), picked.getDate())
+      var pickedKey = service.selectedDateKey
+      omarchyIpc("resync")
+      eq(service.selectedDateKey, pickedKey, "a chosen day in the current month survives midnight")
       step(function () {
-        return !widget(0).opened && !service.demanded
-      }, "IPC close hides the popup after the resync checks", buttonCheck)
+        return !service.timeZoneProcess.running
+      }, "the lookup of a dangling zone target ends", function () {
+        service.localtimePath = localtime
+        eq(service.timeZoneName, zone, "a dangling zoneinfo target keeps the last resolved zone")
+        ipc("close")
+        step(function () {
+          return !widget(0).opened && !service.demanded
+        }, "IPC close hides the popup after the resync checks", buttonCheck)
+      })
     })
   }
 

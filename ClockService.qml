@@ -508,7 +508,7 @@ QtObject {
   // Qt's zone label.
   property Process timeZoneProcess: Process {
     property bool resolvedOnce: false
-    command: ["timeout", "--kill-after=1s", "2s", "readlink", "-f", root.localtimePath]
+    command: ["timeout", "--kill-after=1s", "2s", "readlink", "-e", root.localtimePath]
     stdout: StdioCollector {
       id: timeZoneOutput
     }
@@ -563,7 +563,7 @@ QtObject {
       root.now = date
       if (Model.keyForDate(date) === String(root.todayKey))
         return
-      var followToday = root.viewingCurrentMonth
+      var followToday = root.viewingCurrentMonth && root.selectedDateIsToday
       root.today = date
       if (followToday)
         root.goToToday()

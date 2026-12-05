@@ -18,9 +18,8 @@ Usage: tests/runtime.py [--language en|no]
 The seeded events are on the day this process sees and the shell reads its
 own clock, so no run starts when it could cross local midnight: it waits.
 
-The harness selects and names the installed and configured hosts. For a
-4.5 tree, FOAMY_HOST_45 (its shell directory) takes precedence over the
-legacy OMARCHY_TEST_ROOT (its root directory).
+The harness selects the installed and configured host trees, including an
+explicit OMARCHY_TEST_ROOT.
 """
 
 import argparse
@@ -34,8 +33,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = Path(os.environ.get("FOAMY_KIT", ROOT.parent / "foamy-kit"))
-if test_root := os.environ.get("OMARCHY_TEST_ROOT"):
-    os.environ.setdefault("FOAMY_HOST_45", str(Path(test_root) / "shell"))
 sys.path.insert(0, str(KIT / "preview"))
 import harness  # noqa: E402
 
@@ -240,6 +237,7 @@ def run(host, language, theme="dark"):
     tokyo.write_bytes(b"TZif")
     localtime = Path(test.env["FOAMY_OUT"]) / "localtime"
     localtime.symlink_to(oslo)
+    (localtime.parent / "dangling-zone").symlink_to(oslo.parent / "Missing")
     test.env["FOAMY_TZ_FILE"] = str(localtime)
     test.env["FOAMY_TZ_ALT"] = str(tokyo)
     seed_cache(test.env["XDG_CACHE_HOME"])

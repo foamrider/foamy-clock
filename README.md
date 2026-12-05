@@ -6,7 +6,7 @@ A clock, month calendar, and calendar agenda.
 
 ## Install
 
-Requires Omarchy 4.5 and Python 3. Agenda access also uses
+Requires Omarchy 4.5 or 4.6 and Python 3. Agenda access also uses
 `python-gobject` and Evolution Data Server (`evolution-data-server`).
 
 The agenda helper is Python on purpose, unlike the Rust helpers in other
@@ -47,7 +47,9 @@ The same functions answer on `omarchy.clock`, where Omarchy's own commands call
 the stock clock. `resync` is for Omarchy 4.6's `omarchy-clock-resync.timer`,
 which calls it after a resume, a clock change or a timezone change: the label
 on every monitor shows the new time at once, and an open popup keeps the month
-you are browsing. A confirmed timezone change refreshes the agenda.
+you are browsing. At midnight the calendar follows today only when today was
+selected in the current month. Browsing another month or selecting a different
+day keeps that selection. A confirmed timezone change refreshes the agenda.
 
 The calendar shortcut opens GNOME Calendar by default; change it in settings.
 
@@ -173,10 +175,10 @@ python3 tests/runtime.py                 # offscreen on foamy-kit's host shells;
 python3 "$FOAMY_KIT/preview/i18n_runtime.py" .   # the catalogs in a live shell
 ```
 
-The runtime test runs on each host shell foamy-kit's harness offers
-(`harness.available_hosts()`): the installed shell, and a 4.5 shell when
-`FOAMY_HOST_45` names its `shell` directory or `OMARCHY_TEST_ROOT` names its
-root. When both are set, `FOAMY_HOST_45` takes precedence.
+The runtime test runs once per release available to foamy-kit. Set
+`FOAMY_HOST_45` or `FOAMY_HOST_46` to the extracted release's `shell`
+directory, or set `OMARCHY_TEST_ROOT` to a package directory containing
+`shell/`. An explicit release override selects the tree for that release.
 
 Two of the helper's Python tests use the real Evolution Data Server and
 libical libraries (`python-gobject`, `evolution-data-server`) and are skipped
