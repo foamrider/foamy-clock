@@ -76,6 +76,17 @@ BarWidget {
       ClockService.refresh(root.opened || ClockService.activated)
   }
 
+  // `omarchy-clock-resync.timer` calls `omarchy.clock resync` after a resume,
+  // a stepped clock or a timezone change: a timer started before the jump
+  // keeps its old countdown, so the label lags until the next tick. Re-read
+  // the time and re-arm from now. Unlike refresh() this leaves the browsed
+  // month, the selected day and the agenda alone, and fetches nothing.
+  function resync() {
+    clock.refresh()
+    if (member.isLeader)
+      ClockService.resync()
+  }
+
   function cycleFormat() {
     var current = String(configuredFormat)
     var next = Model.nextClockFormat(formatRing, current)
@@ -205,6 +216,9 @@ BarWidget {
     function refresh(): void {
       root.broadcast("refresh")
     }
+    function resync(): void {
+      root.broadcast("resync")
+    }
     function cycleFormat(): void {
       root.cycleFormat()
     }
@@ -229,8 +243,9 @@ BarWidget {
   }
 
   // `omarchy-menu-timezone` (middle-click) and stock shortcuts call
-  // `omarchy-shell -q omarchy.clock refresh` / `toggle`; claim that route
-  // while this replacement is active.
+  // `omarchy-shell -q omarchy.clock refresh` / `toggle`, and Omarchy 4.6's
+  // `omarchy-clock-resync.service` calls `resync`; claim that route while
+  // this replacement is active.
   FoamyIpc {
     id: omarchyClockIpc
     target: "omarchy.clock"
@@ -241,6 +256,9 @@ BarWidget {
     }
     function refresh(): void {
       root.broadcast("refresh")
+    }
+    function resync(): void {
+      root.broadcast("resync")
     }
     function cycleFormat(): void {
       root.cycleFormat()

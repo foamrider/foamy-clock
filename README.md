@@ -42,7 +42,12 @@ The date locale setting "Omarchy language" uses the date conventions of the
 language picked in Omarchy Setup. Pick a locale to override it.
 
 IPC (`omarchy-shell foamy.clock <fn>`, or `qs ipc call foamy.clock <fn>`):
-`open`, `close`, `toggle`, `settings`, `refresh`, `cycleFormat`, `toggleWeekStart`.
+`open`, `close`, `toggle`, `settings`, `refresh`, `resync`, `cycleFormat`, `toggleWeekStart`.
+The same functions answer on `omarchy.clock`, where Omarchy's own commands call
+the stock clock. `resync` is for Omarchy 4.6's `omarchy-clock-resync.timer`,
+which calls it after a resume, a clock change or a timezone change: the label
+on every monitor shows the new time at once, and an open popup keeps the month
+you are browsing. Unlike `refresh`, it does not reload the agenda.
 
 The calendar shortcut opens GNOME Calendar by default; change it in settings.
 
@@ -164,12 +169,13 @@ Python tests only; `--fast`: everything but the offscreen runtime tests):
 ```sh
 for t in tests/*-test.js tests/i18n.test.cjs; do node "$t"; done
 python3 -I -m unittest discover -s tests -p 'test_*.py'
-python3 tests/runtime.py                 # offscreen on the installed 4.5 shell; needs foamy-kit (FOAMY_KIT)
+python3 tests/runtime.py                 # offscreen on foamy-kit's host shells; needs foamy-kit (FOAMY_KIT)
 python3 "$FOAMY_KIT/preview/i18n_runtime.py" .   # the catalogs in a live shell
 ```
 
-The runtime test uses the installed 4.5 shell unless `FOAMY_HOST_45` (a `shell`
-directory) or `OMARCHY_TEST_ROOT` (an Omarchy tree) names another.
+The runtime test runs on each host shell foamy-kit's harness offers
+(`harness.available_hosts()`): the installed shell, and a 4.5 shell when
+`FOAMY_HOST_45` names its `shell` directory. The harness names each host.
 
 Two of the helper's Python tests use the real Evolution Data Server and
 libical libraries (`python-gobject`, `evolution-data-server`) and are skipped

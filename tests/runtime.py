@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Offscreen runtime test of the real widget on Omarchy 4.5.
+"""Offscreen runtime test of the real widget on each Omarchy host shell.
 
 Uses the foamy-kit preview harness (temp HOME/XDG, no Wayland/Hyprland,
-software renderer; 4.5 QML is loaded, never its scripts). The real helper
+software renderer; the host's QML is loaded, never its scripts). The real helper
 runs: its disk cache is seeded with today's month (two events today, one
 with a long title two days away), and a fake `gi` package makes every
 Evolution worker fail, whatever the machine has installed, so a refresh
@@ -18,8 +18,10 @@ Usage: tests/runtime.py [--language en|no]
 The seeded events are on the day this process sees and the shell reads its
 own clock, so no run starts when it could cross local midnight: it waits.
 
-The 4.5 host is FOAMY_HOST_45, else $OMARCHY_TEST_ROOT/shell, else the
-installed /usr/share/omarchy/shell.
+The hosts are the harness's (harness.available_hosts()), which also names
+them: this test never points FOAMY_HOST_45 at a shell itself, so an installed
+4.6 shell is never run under the name 4.5. Set FOAMY_HOST_45 to run a real
+4.5 shell.
 """
 
 import argparse
@@ -33,10 +35,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = Path(os.environ.get("FOAMY_KIT", ROOT.parent / "foamy-kit"))
-# Set before the harness reads its hosts.
-if not os.environ.get("FOAMY_HOST_45"):
-    _root = os.environ.get("OMARCHY_TEST_ROOT")
-    os.environ["FOAMY_HOST_45"] = str(Path(_root) / "shell") if _root else "/usr/share/omarchy/shell"
 sys.path.insert(0, str(KIT / "preview"))
 import harness  # noqa: E402
 
@@ -372,14 +370,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--language", default=None, choices=("en", "no"))
     args = parser.parse_args()
-    ok = teardown("4.5")
-    ok &= crash("4.5")
-    ok &= startup("4.5")
+    ok = True
     # Norwegian runs in the kit's dark theme with a dim red: the agenda
     # error must lighten to read.
     themes = {"en": "dark", "no": DIM_RED}
-    for language in [args.language] if args.language else ["en", "no"]:
-        ok &= run("4.5", language, themes[language])
+    for host in harness.available_hosts(what="clock runtime"):
+        ok &= teardown(host)
+        ok &= crash(host)
+        ok &= startup(host)
+        for language in [args.language] if args.language else ["en", "no"]:
+            ok &= run(host, language, themes[language])
     return 0 if ok else 1
 
 

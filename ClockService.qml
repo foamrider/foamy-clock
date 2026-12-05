@@ -196,6 +196,19 @@ QtObject {
     root.goToToday()
   }
 
+  // After a resume, a stepped clock or a timezone change (the
+  // `omarchy.clock resync` IPC). With every popup closed nothing here ticks
+  // and the next open refreshes, so there is nothing to do. With one open,
+  // the shared clock re-reads the time: its onDateChanged moves today and
+  // follows it only from the current month, so a browsed month stays. The
+  // zone label is re-read too; the agenda reloads only if the zone changed.
+  function resync() {
+    if (!root.hasMembers || !root.demanded)
+      return
+    root.clock.refresh()
+    root.startTimeZoneRead()
+  }
+
   function monthIsCurrent() {
     return root.monthView && root.monthView.date === root.agendaRangeStartKey && root.monthView.rangeEnd === root.agendaRangeEndKey
   }
