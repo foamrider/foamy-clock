@@ -196,6 +196,19 @@ QtObject {
     root.goToToday()
   }
 
+  // After a resume, a stepped clock or a timezone change (the
+  // `omarchy.clock resync` IPC). With every popup closed nothing here ticks
+  // and the next open refreshes, so there is nothing to do. With one open,
+  // the shared clock re-reads the time: its onDateChanged moves today and
+  // follows it only from the current month, so a browsed month stays. The
+  // zone label is re-read too; the agenda reloads only if the zone changed.
+  function resync() {
+    if (!root.hasMembers || !root.demanded)
+      return
+    root.clock.refresh()
+    root.startTimeZoneRead()
+  }
+
   function monthIsCurrent() {
     return root.monthView && root.monthView.date === root.agendaRangeStartKey && root.monthView.rangeEnd === root.agendaRangeEndKey
   }
@@ -495,7 +508,7 @@ QtObject {
   // Qt's zone label.
   property Process timeZoneProcess: Process {
     property bool resolvedOnce: false
-    command: ["timeout", "--kill-after=1s", "2s", "readlink", "-f", root.localtimePath]
+    command: ["timeout", "--kill-after=1s", "2s", "readlink", "-e", root.localtimePath]
     stdout: StdioCollector {
       id: timeZoneOutput
     }
@@ -504,9 +517,10 @@ QtObject {
         return
       root.timeZoneProcessPending = false
       var match = ok ? String(timeZoneOutput.text || "").trim().match(/\/zoneinfo\/(.+)$/) : null
-      var nextZone = match ? match[1] : ""
+      // A failed read gives no evidence of a zone change.
+      var nextZone = ok ? (match ? match[1] : "") : root.timeZoneName
       var changed = resolvedOnce && nextZone !== root.timeZoneName
-      resolvedOnce = true
+      resolvedOnce = resolvedOnce || ok
       root.timeZoneName = nextZone
       if (changed) {
         root.resetAgendaView()
@@ -549,13 +563,10 @@ QtObject {
       root.now = date
       if (Model.keyForDate(date) === String(root.todayKey))
         return
-      var followToday = root.viewingCurrentMonth
-      var selectedToday = root.selectedDateIsToday
+      var followToday = root.viewingCurrentMonth && root.selectedDateIsToday
       root.today = date
       if (followToday)
         root.goToToday()
-      if (selectedToday && !followToday)
-        root.selectDate(date.getFullYear(), date.getMonth(), date.getDate())
     }
   }
 

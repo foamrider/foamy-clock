@@ -545,6 +545,16 @@ ShellRoot {
       })
     })
   }
+  Component {
+    id: navigationKeys
+    TestEvent {}
+  }
+  function pressEnter(view) {
+    view.forceActiveFocus()
+    var keys = navigationKeys.createObject(view)
+    keys.keyClick(Qt.Key_Return, Qt.NoModifier, -1)
+    keys.destroy()
+  }
   function tooltipCheck() {
     var service = Clock.ClockService
     agendaWindow.visible = true
@@ -556,7 +566,7 @@ ShellRoot {
       viewCursorChecks(view, function () {
         view.textKey("t", 0)
         view.moveRequested(service.today.getDate() > 2 ? -2 : 2, 0)
-        view.activateRequested()
+        pressEnter(view)
         var row = function () {
           var list = agendaList(view)
           list.forceLayout()
@@ -585,8 +595,10 @@ ShellRoot {
             view.textKey("t", 0)
             agendaView.active = false
             agendaWindow.visible = false
+            var popupWindow = panel(1).popup.bodyItem.Window.window
+            popupWindow.requestActivate()
             step(function () {
-              return service.selectedDateIsToday && service.agendaEvents.length === 2 && !service.agendaLoading
+              return popupWindow.active && service.selectedDateIsToday && service.agendaEvents.length === 2 && !service.agendaLoading
             }, "back to today shows the saved events again", emptyDayCheck)
           })
         })
@@ -604,7 +616,7 @@ ShellRoot {
     view.moveRequested(lastDay ? -1 : 1, 0)
     check(view.cursorKey !== "" && view.cursorKey !== key, "an arrow moves the day cursor")
     eq(service.selectedDateKey, key, "selection unchanged until Enter")
-    view.activateRequested()
+    pressEnter(view)
     eq(service.selectedDateKey, view.cursorKey, "Enter selects the cursor day")
     eq(service.agendaEvents.length, 0, "the next day has no events")
     eq(service.agendaState, "ok", "and is loaded")
@@ -631,7 +643,7 @@ ShellRoot {
     eq(Number(view.cursorKey.slice(8)), 2, "then moves within the shown month")
     view.moveRequested(0, 1)
     eq(Number(view.cursorKey.slice(8)), 9, "down moves a week")
-    view.activateRequested()
+    pressEnter(view)
     step(function () {
       return service.agendaState === "error" && !service.agendaLoading
     }, "a month Evolution cannot serve shows an error", errorCheck)
@@ -677,7 +689,7 @@ ShellRoot {
     view.textKey("[", 0)
     view.textKey("[", 0)
     view.moveRequested(1, 0)
-    view.activateRequested()
+    pressEnter(view)
     step(function () {
       return service.agendaState === "error" && !service.agendaLoading && !service.cacheProcessPending && !service.agendaProcessPending
     }, "failed helper starts settle through onRunningChanged", function () {
@@ -741,7 +753,7 @@ ShellRoot {
     var registry = IpcResolver.registry(shell)
     check(registry !== null, "the shell's IpcRegistry is reachable")
     eq(IpcResolver.handlersFor(shell, "foamy.clock").length, 1, "one live IPC handler for three bars")
-    same(registry ? registry.declaredFunctions(registry.handlerFor("foamy.clock")).slice().sort() : [], ["close", "cycleFormat", "hide", "open", "refresh", "settings", "show", "toggle", "toggleWeekStart"], "the IPC functions")
+    same(registry ? registry.declaredFunctions(registry.handlerFor("foamy.clock")).slice().sort() : [], ["close", "cycleFormat", "hide", "open", "refresh", "resync", "settings", "show", "toggle", "toggleWeekStart"], "the IPC functions")
     eq(ipc("nope").ran, false, "an undeclared IPC function does not run")
     var sequence = [["open", true], ["close", false], ["show", true], ["hide", false], ["toggle", true], ["toggle", false]]
     var next = function (index) {
@@ -817,7 +829,113 @@ ShellRoot {
         eq(widget(m).displayDate.getFullYear(), year, "omarchy.clock refresh reaches bar " + m)
       step(function () {
         return service.timeZoneName === "Asia/Tokyo" && !service.agendaLoading
-      }, "omarchy.clock refresh updates the resolved IANA timezone", buttonCheck)
+      }, "omarchy.clock refresh updates the resolved IANA timezone", resyncClosedCheck)
+    })
+  }
+
+  // Omarchy 4.6's omarchy-clock-resync.timer runs `omarchy-shell -q
+  // omarchy.clock resync` after a resume, a stepped clock or a timezone
+  // change. Each bar's FoamyWallClock (kit) is found by its tick function.
+  function barClock(i) {
+    return Array.prototype.filter.call(widget(i).data, d => d && d.msUntilNextTick !== undefined)[0] || null
+  }
+  // A countdown armed before the jump: an hour, where a minute is the most a
+  // tick may be away.
+  function staleCountdown(clock) {
+    clock.interval = 3600000
+    clock.restart()
+  }
+  function resyncClosedCheck() {
+    var service = Clock.ClockService
+    var registry = IpcResolver.registry(shell)
+    var year = new Date().getFullYear()
+    same(registry ? registry.declaredFunctions(registry.handlerFor("omarchy.clock")).slice().sort() : [], ["close", "cycleFormat", "hide", "open", "refresh", "resync", "settings", "show", "toggle", "toggleWeekStart"], "the omarchy.clock IPC functions")
+    eq(service.demanded, false, "every popup is closed before the closed resync")
+    for (var k = 0; k < 3; k++) {
+      check(barClock(k) !== null, "bar " + k + " has its own wall clock")
+      widget(k).displayDate = new Date(2000, 0, 1)
+      if (barClock(k))
+        staleCountdown(barClock(k))
+    }
+    var agendaBefore = agendaStarts.length
+    var cacheBefore = cacheStarts.length
+    var today = service.todayKey
+    eq(omarchyIpc("resync").ran, true, "omarchy.clock resync runs")
+    for (k = 0; k < 3; k++) {
+      eq(widget(k).displayDate.getFullYear(), year, "omarchy.clock resync reaches bar " + k)
+      var clock = barClock(k)
+      check(clock !== null && clock.running && clock.interval <= clock.step, "bar " + k + " re-arms its next tick from now: " + (clock ? clock.interval : "none"))
+    }
+    eq(service.timeZoneProcess.running, false, "a closed resync reads no timezone")
+    eq(service.clock.enabled, false, "and starts no popup clock")
+    eq(service.todayKey, today, "and leaves the shared today to the next open")
+    eq(agendaStarts.length, agendaBefore, "a closed resync starts no agenda run")
+    eq(cacheStarts.length, cacheBefore, "nor a cache read")
+    eq(ipc("resync").ran, true, "foamy.clock resync runs too")
+    ipc("open")
+    step(function () {
+      return widget(0).opened && service.demanded && !service.agendaLoading
+    }, "IPC open shows the leader's popup for the open resync", function () {
+      service.moveMonth(2)
+      step(function () {
+        return !service.agendaLoading && !service.timeZoneProcess.running
+      }, "a browsed month two ahead has loaded", resyncOpenCheck)
+    })
+  }
+  function resyncOpenCheck() {
+    var service = Clock.ClockService
+    var year = new Date().getFullYear()
+    var viewYear = service.viewYear
+    var viewMonth = service.viewMonth
+    // Resume the next day while another month is on screen.
+    var yesterday = new Date()
+    yesterday.setDate(yesterday.getDate() - 1)
+    service.today = yesterday
+    service.selectedDate = yesterday
+    var selected = service.selectedDateKey
+    var zone = service.timeZoneName
+    var localtime = service.localtimePath
+    service.localtimePath = Quickshell.env("FOAMY_OUT") + "/missing-localtime"
+    var agendaBefore = agendaStarts.length
+    var cacheBefore = cacheStarts.length
+    service.now = new Date(2000, 0, 1)
+    staleCountdown(service.clock)
+    eq(omarchyIpc("resync").ran, true, "omarchy.clock resync runs with a popup open")
+    eq(service.now.getFullYear(), year, "the shared popup clock re-reads the time")
+    check(service.clock.running && service.clock.interval <= service.clock.step, "and re-arms its next tick from now: " + service.clock.interval)
+    eq(service.viewYear, viewYear, "the browsed year stays")
+    eq(service.viewMonth, viewMonth, "the browsed month stays")
+    eq(service.selectedDateKey, selected, "the selected day stays")
+    step(function () {
+      return !service.timeZoneProcess.running && !service.agendaLoading
+    }, "the open resync re-reads the timezone", function () {
+      service.localtimePath = localtime
+      eq(service.timeZoneName, zone, "a failed zone lookup keeps the last resolved zone")
+      eq(agendaStarts.length, agendaBefore, "an open resync with no zone change starts no agenda run")
+      eq(cacheStarts.length, cacheBefore, "nor a cache read")
+      eq(service.viewMonth, viewMonth, "the browsed month still stays")
+      // A missing zoneinfo target has an existing parent. readlink -f
+      // calls that a success, even though there is no timezone file.
+      service.localtimePath = Quickshell.env("FOAMY_OUT") + "/dangling-zone"
+      var oldToday = new Date()
+      oldToday.setDate(oldToday.getDate() - 1)
+      service.today = oldToday
+      var picked = new Date(oldToday)
+      picked.setDate(oldToday.getDate() === 10 ? 11 : 10)
+      service.selectDate(picked.getFullYear(), picked.getMonth(), picked.getDate())
+      var pickedKey = service.selectedDateKey
+      omarchyIpc("resync")
+      eq(service.selectedDateKey, pickedKey, "a chosen day in the current month survives midnight")
+      step(function () {
+        return !service.timeZoneProcess.running
+      }, "the lookup of a dangling zone target ends", function () {
+        service.localtimePath = localtime
+        eq(service.timeZoneName, zone, "a dangling zoneinfo target keeps the last resolved zone")
+        ipc("close")
+        step(function () {
+          return !widget(0).opened && !service.demanded
+        }, "IPC close hides the popup after the resync checks", buttonCheck)
+      })
     })
   }
 

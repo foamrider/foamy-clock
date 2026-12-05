@@ -6,7 +6,7 @@ A clock, month calendar, and calendar agenda.
 
 ## Install
 
-Requires Omarchy 4.5 and Python 3. Agenda access also uses
+Requires Omarchy 4.5 or 4.6 and Python 3. Agenda access also uses
 `python-gobject` and Evolution Data Server (`evolution-data-server`).
 
 The agenda helper is Python on purpose, unlike the Rust helpers in other
@@ -42,7 +42,14 @@ The date locale setting "Omarchy language" uses the date conventions of the
 language picked in Omarchy Setup. Pick a locale to override it.
 
 IPC (`omarchy-shell foamy.clock <fn>`, or `qs ipc call foamy.clock <fn>`):
-`open`, `close`, `toggle`, `settings`, `refresh`, `cycleFormat`, `toggleWeekStart`.
+`open`, `close`, `toggle`, `settings`, `refresh`, `resync`, `cycleFormat`, `toggleWeekStart`.
+The same functions answer on `omarchy.clock`, where Omarchy's own commands call
+the stock clock. `resync` is for Omarchy 4.6's `omarchy-clock-resync.timer`,
+which calls it after a resume, a clock change or a timezone change: the label
+on every monitor shows the new time at once, and an open popup keeps the month
+you are browsing. At midnight the calendar follows today only when today was
+selected in the current month. Browsing another month or selecting a different
+day keeps that selection. A confirmed timezone change refreshes the agenda.
 
 The calendar shortcut opens GNOME Calendar by default; change it in settings.
 
@@ -164,12 +171,14 @@ Python tests only; `--fast`: everything but the offscreen runtime tests):
 ```sh
 for t in tests/*-test.js tests/i18n.test.cjs; do node "$t"; done
 python3 -I -m unittest discover -s tests -p 'test_*.py'
-python3 tests/runtime.py                 # offscreen on the installed 4.5 shell; needs foamy-kit (FOAMY_KIT)
+python3 tests/runtime.py                 # offscreen on foamy-kit's host shells; needs foamy-kit (FOAMY_KIT)
 python3 "$FOAMY_KIT/preview/i18n_runtime.py" .   # the catalogs in a live shell
 ```
 
-The runtime test uses the installed 4.5 shell unless `FOAMY_HOST_45` (a `shell`
-directory) or `OMARCHY_TEST_ROOT` (an Omarchy tree) names another.
+The runtime test runs once per release available to foamy-kit. Set
+`FOAMY_HOST_45` or `FOAMY_HOST_46` to the extracted release's `shell`
+directory, or set `OMARCHY_TEST_ROOT` to a package directory containing
+`shell/`. An explicit release override selects the tree for that release.
 
 Two of the helper's Python tests use the real Evolution Data Server and
 libical libraries (`python-gobject`, `evolution-data-server`) and are skipped
