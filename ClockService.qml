@@ -517,9 +517,10 @@ QtObject {
         return
       root.timeZoneProcessPending = false
       var match = ok ? String(timeZoneOutput.text || "").trim().match(/\/zoneinfo\/(.+)$/) : null
-      var nextZone = match ? match[1] : ""
+      // A failed read gives no evidence of a zone change.
+      var nextZone = ok ? (match ? match[1] : "") : root.timeZoneName
       var changed = resolvedOnce && nextZone !== root.timeZoneName
-      resolvedOnce = true
+      resolvedOnce = resolvedOnce || ok
       root.timeZoneName = nextZone
       if (changed) {
         root.resetAgendaView()
@@ -563,12 +564,9 @@ QtObject {
       if (Model.keyForDate(date) === String(root.todayKey))
         return
       var followToday = root.viewingCurrentMonth
-      var selectedToday = root.selectedDateIsToday
       root.today = date
       if (followToday)
         root.goToToday()
-      if (selectedToday && !followToday)
-        root.selectDate(date.getFullYear(), date.getMonth(), date.getDate())
     }
   }
 

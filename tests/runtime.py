@@ -18,10 +18,9 @@ Usage: tests/runtime.py [--language en|no]
 The seeded events are on the day this process sees and the shell reads its
 own clock, so no run starts when it could cross local midnight: it waits.
 
-The hosts are the harness's (harness.available_hosts()), which also names
-them: this test never points FOAMY_HOST_45 at a shell itself, so an installed
-4.6 shell is never run under the name 4.5. Set FOAMY_HOST_45 to run a real
-4.5 shell.
+The harness selects and names the installed and configured hosts. For a
+4.5 tree, FOAMY_HOST_45 (its shell directory) takes precedence over the
+legacy OMARCHY_TEST_ROOT (its root directory).
 """
 
 import argparse
@@ -35,6 +34,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = Path(os.environ.get("FOAMY_KIT", ROOT.parent / "foamy-kit"))
+if test_root := os.environ.get("OMARCHY_TEST_ROOT"):
+    os.environ.setdefault("FOAMY_HOST_45", str(Path(test_root) / "shell"))
 sys.path.insert(0, str(KIT / "preview"))
 import harness  # noqa: E402
 

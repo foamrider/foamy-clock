@@ -545,6 +545,16 @@ ShellRoot {
       })
     })
   }
+  Component {
+    id: navigationKeys
+    TestEvent {}
+  }
+  function pressEnter(view) {
+    view.forceActiveFocus()
+    var keys = navigationKeys.createObject(view)
+    keys.keyClick(Qt.Key_Return, Qt.NoModifier, -1)
+    keys.destroy()
+  }
   function tooltipCheck() {
     var service = Clock.ClockService
     agendaWindow.visible = true
@@ -556,7 +566,7 @@ ShellRoot {
       viewCursorChecks(view, function () {
         view.textKey("t", 0)
         view.moveRequested(service.today.getDate() > 2 ? -2 : 2, 0)
-        view.activateRequested(Qt.NoModifier)
+        pressEnter(view)
         var row = function () {
           var list = agendaList(view)
           list.forceLayout()
@@ -585,8 +595,10 @@ ShellRoot {
             view.textKey("t", 0)
             agendaView.active = false
             agendaWindow.visible = false
+            var popupWindow = panel(1).popup.bodyItem.Window.window
+            popupWindow.requestActivate()
             step(function () {
-              return service.selectedDateIsToday && service.agendaEvents.length === 2 && !service.agendaLoading
+              return popupWindow.active && service.selectedDateIsToday && service.agendaEvents.length === 2 && !service.agendaLoading
             }, "back to today shows the saved events again", emptyDayCheck)
           })
         })
@@ -604,7 +616,7 @@ ShellRoot {
     view.moveRequested(lastDay ? -1 : 1, 0)
     check(view.cursorKey !== "" && view.cursorKey !== key, "an arrow moves the day cursor")
     eq(service.selectedDateKey, key, "selection unchanged until Enter")
-    view.activateRequested(Qt.NoModifier)
+    pressEnter(view)
     eq(service.selectedDateKey, view.cursorKey, "Enter selects the cursor day")
     eq(service.agendaEvents.length, 0, "the next day has no events")
     eq(service.agendaState, "ok", "and is loaded")
@@ -631,7 +643,7 @@ ShellRoot {
     eq(Number(view.cursorKey.slice(8)), 2, "then moves within the shown month")
     view.moveRequested(0, 1)
     eq(Number(view.cursorKey.slice(8)), 9, "down moves a week")
-    view.activateRequested(Qt.NoModifier)
+    pressEnter(view)
     step(function () {
       return service.agendaState === "error" && !service.agendaLoading
     }, "a month Evolution cannot serve shows an error", errorCheck)
@@ -677,7 +689,7 @@ ShellRoot {
     view.textKey("[", 0)
     view.textKey("[", 0)
     view.moveRequested(1, 0)
-    view.activateRequested(Qt.NoModifier)
+    pressEnter(view)
     step(function () {
       return service.agendaState === "error" && !service.agendaLoading && !service.cacheProcessPending && !service.agendaProcessPending
     }, "failed helper starts settle through onRunningChanged", function () {
@@ -875,8 +887,15 @@ ShellRoot {
     var year = new Date().getFullYear()
     var viewYear = service.viewYear
     var viewMonth = service.viewMonth
+    // Resume the next day while another month is on screen.
+    var yesterday = new Date()
+    yesterday.setDate(yesterday.getDate() - 1)
+    service.today = yesterday
+    service.selectedDate = yesterday
     var selected = service.selectedDateKey
     var zone = service.timeZoneName
+    var localtime = service.localtimePath
+    service.localtimePath = Quickshell.env("FOAMY_OUT") + "/missing-directory/localtime"
     var agendaBefore = agendaStarts.length
     var cacheBefore = cacheStarts.length
     service.now = new Date(2000, 0, 1)
@@ -890,7 +909,8 @@ ShellRoot {
     step(function () {
       return !service.timeZoneProcess.running && !service.agendaLoading
     }, "the open resync re-reads the timezone", function () {
-      eq(service.timeZoneName, zone, "an unchanged zone stays")
+      service.localtimePath = localtime
+      eq(service.timeZoneName, zone, "a failed zone lookup keeps the last resolved zone")
       eq(agendaStarts.length, agendaBefore, "an open resync with no zone change starts no agenda run")
       eq(cacheStarts.length, cacheBefore, "nor a cache read")
       eq(service.viewMonth, viewMonth, "the browsed month still stays")

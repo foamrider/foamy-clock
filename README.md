@@ -47,7 +47,7 @@ The same functions answer on `omarchy.clock`, where Omarchy's own commands call
 the stock clock. `resync` is for Omarchy 4.6's `omarchy-clock-resync.timer`,
 which calls it after a resume, a clock change or a timezone change: the label
 on every monitor shows the new time at once, and an open popup keeps the month
-you are browsing. Unlike `refresh`, it does not reload the agenda.
+you are browsing. A confirmed timezone change refreshes the agenda.
 
 The calendar shortcut opens GNOME Calendar by default; change it in settings.
 
@@ -175,7 +175,8 @@ python3 "$FOAMY_KIT/preview/i18n_runtime.py" .   # the catalogs in a live shell
 
 The runtime test runs on each host shell foamy-kit's harness offers
 (`harness.available_hosts()`): the installed shell, and a 4.5 shell when
-`FOAMY_HOST_45` names its `shell` directory. The harness names each host.
+`FOAMY_HOST_45` names its `shell` directory or `OMARCHY_TEST_ROOT` names its
+root. When both are set, `FOAMY_HOST_45` takes precedence.
 
 Two of the helper's Python tests use the real Evolution Data Server and
 libical libraries (`python-gobject`, `evolution-data-server`) and are skipped
