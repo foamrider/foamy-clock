@@ -1,5 +1,6 @@
 pragma Singleton
 import QtQuick
+import Quickshell
 import Quickshell.Io
 import "kit"
 import "Model.js" as Model
@@ -99,9 +100,12 @@ QtObject {
   property bool agendaRefreshPending: false
   property var prefetchAttempts: ({})
   property bool agendaForceRefresh: false
+  property string agendaExcludedSnapshot: ""
+  property var agendaResultReceipt: null
   property bool agendaPayloadApplied: false
-  property double lastAgendaRangeRefreshMs: 0
-  property string lastAgendaRangeKey: ""
+  // Disk timestamps use wall time. Attempt cooldowns use elapsed time across clock changes.
+  readonly property ElapsedTimer cooldownClock: ElapsedTimer {}
+  property var lastAgendaAttempt: null
   readonly property int agendaRefreshIntervalMs: Math.max(1, refreshMinutes) * 60000
   readonly property bool agendaLoading: agendaRefreshing || cacheProcess.running
   // Evolution is being asked for the visible month (not a background prefetch).
@@ -142,7 +146,7 @@ QtObject {
       agendaProcess.signal(15)
     }
     root.resetAgendaView()
-    root.lastAgendaRangeRefreshMs = 0
+    root.lastAgendaAttempt = null
     root.prefetchAttempts = ({})
     root.agendaRefreshPending = false
     if (agendaEnabled)
@@ -279,6 +283,39 @@ QtObject {
     return ranges
   }
 
+  function latestAttempt(key) {
+    const foreground = root.lastAgendaAttempt
+    const background = root.prefetchAttempts[key]
+    if (foreground && foreground.key === key && (!background || foreground.finishedMs >= background.finishedMs))
+      return foreground
+    return background
+  }
+
+  function completedAttempt(key, snapshot, diskUpdatedMs) {
+    const now = root.cooldownClock.elapsedMs()
+    const previous = root.latestAttempt(key)
+    // Reading the same bytes advances the check time, but keeps their original
+    // freshness deadline. A live query or failed attempt starts a new cooldown.
+    if (diskUpdatedMs !== undefined && previous && previous.snapshot === snapshot)
+      return Object.assign({}, previous, {
+        finishedMs: now
+      })
+    const age = diskUpdatedMs === undefined ? 0 : Date.now() - diskUpdatedMs
+    return {
+      key: key,
+      snapshot: snapshot,
+      finishedMs: now,
+      refreshFromMs: age >= 0 ? now - age : -Infinity,
+      diskUpdatedMs: diskUpdatedMs
+    }
+  }
+
+  function refreshDue(attempt) {
+    // A cache read can establish freshness without making a live attempt.
+    // Invalidate that observation immediately if its wall timestamp moves into the future.
+    return (attempt.diskUpdatedMs !== undefined && attempt.diskUpdatedMs > Date.now()) || root.cooldownClock.elapsedMs() - attempt.refreshFromMs >= root.agendaRefreshIntervalMs
+  }
+
   function schedulePrefetch() {
     var background = root.backgroundActive
     if (!(root.demanded && root.agendaActive && root.monthIsCurrent()) && !background || cacheProcess.running || agendaProcess.running)
@@ -289,25 +326,30 @@ QtObject {
     // an unavailable account must not create an immediate retry loop.
     for (var range of ranges) {
       var key = range.start + ":" + range.end
-      attempts[key] = root.prefetchAttempts[key] || 0
+      attempts[key] = root.prefetchAttempts[key] ?? null
     }
     root.prefetchAttempts = attempts
     // Serve never-attempted and oldest months first. Short refresh intervals
     // must not let the nearest month repeatedly starve the farther months.
     // Ties go nearest first. QV4's sort is not stable, so the tie-break is explicit.
     var nearest = ranges.slice()
-    ranges.sort((a, b) => attempts[a.start + ":" + a.end] - attempts[b.start + ":" + b.end] || nearest.indexOf(a) - nearest.indexOf(b))
+    ranges.sort((a, b) => (attempts[a.start + ":" + a.end]?.finishedMs ?? -Infinity) - (attempts[b.start + ":" + b.end]?.finishedMs ?? -Infinity) || nearest.indexOf(a) - nearest.indexOf(b))
     for (var range of ranges) {
       var key = range.start + ":" + range.end
       // An open popup refreshes its visible month itself; in the background
       // that month is prefetched like the others.
       if (key === root.agendaRangeKey && !background)
         continue
-      if (Date.now() - attempts[key] < root.agendaRefreshIntervalMs)
+      const latest = root.latestAttempt(key)
+      const due = latest && root.refreshDue(latest)
+      if (attempts[key] && !due)
         continue
+      const attempt = due ? latest : null
       root.agendaPrefetch = true
       root.agendaRequestCancelled = false
-      root.agendaForceRefresh = false
+      root.agendaExcludedSnapshot = attempt?.snapshot ?? ""
+      root.agendaResultReceipt = null
+      root.agendaForceRefresh = !!attempt && !root.agendaExcludedSnapshot
       root.agendaProcessRangeStartKey = range.start
       root.agendaProcessRangeEndKey = range.end
       root.agendaProcessPending = true
@@ -316,12 +358,15 @@ QtObject {
     }
   }
 
-  function finishPrefetch() {
+  function finishPrefetch(ok) {
     var key = root.agendaProcessRangeStartKey + ":" + root.agendaProcessRangeEndKey
     if (!root.agendaRequestCancelled && root.prefetchRanges(root.backgroundActive ? new Date() : root.today).some(range => range.start + ":" + range.end === key)) {
       var attempts = root.prefetchAttempts
-      attempts[key] = Date.now()
+      const receipt = root.agendaResultReceipt
+      attempts[key] = root.completedAttempt(key, receipt?.snapshot || root.agendaExcludedSnapshot, ok ? receipt?.diskUpdatedMs : undefined)
       root.prefetchAttempts = attempts
+      if (!ok)
+        console.warn("foamy-clock: background calendar cache update failed; retry after the refresh interval")
     }
     root.agendaRequestCancelled = false
     root.agendaPrefetch = false
@@ -355,16 +400,33 @@ QtObject {
       return
     }
     force = force || root.agendaRefreshPending
+    const view = root.monthIsCurrent() ? root.monthView : null
+    const attempt = root.latestAttempt(root.agendaRangeKey)
+    const elapsed = root.cooldownClock.elapsedMs()
+    const due = attempt && root.refreshDue(attempt)
     if (!force) {
-      // A fresh disk view avoids Exchange entirely. A recent failed attempt
-      // also gets a cooldown, rather than retrying on every day click.
-      var updated = root.monthIsCurrent() && root.monthView.state === "ok" ? root.monthView.updatedAt * 1000 : 0
-      var attempted = root.lastAgendaRangeKey === root.agendaRangeKey ? root.lastAgendaRangeRefreshMs : 0
-      if (Date.now() - Math.max(updated, attempted) < root.agendaRefreshIntervalMs) {
+      const fresh = view && view.state === "ok" && view.updatedAt * 1000 <= Date.now() && elapsed - view.updatedElapsedMs < root.agendaRefreshIntervalMs
+      const sameSnapshot = attempt && view && attempt.snapshot === view.snapshot
+      if ((attempt && attempt === root.lastAgendaAttempt && !due) || (fresh && (!attempt || (sameSnapshot && !due)))) {
+        if (fresh && !attempt) {
+          // Anchor a first disk read to elapsed time, including the age it already had.
+          root.lastAgendaAttempt = {
+            key: root.agendaRangeKey,
+            finishedMs: elapsed,
+            refreshFromMs: view.updatedElapsedMs,
+            diskUpdatedMs: view.updatedAt * 1000,
+            snapshot: view.snapshot
+          }
+        }
         root.schedulePrefetch()
         return
       }
     }
+    // Let the bridge compare the actual disk contents. Another writer may
+    // have replaced this snapshot, even within the same wall-clock second.
+    root.agendaExcludedSnapshot = (due ? attempt.snapshot : "") || view?.snapshot || ""
+    root.agendaResultReceipt = null
+    force = force || (!!due && !root.agendaExcludedSnapshot)
     root.agendaRefreshPending = false
     root.agendaPrefetch = false
     root.agendaRequestCancelled = false
@@ -439,6 +501,10 @@ QtObject {
         }
         dates[key] = dots
       }
+      if (typeof month.snapshot !== "string" || !/^[0-9a-f]{64}$/.test(month.snapshot))
+        throw new Error("invalid calendar snapshot")
+      const age = Date.now() - month.updatedAt * 1000
+      month.updatedElapsedMs = age >= 0 ? root.cooldownClock.elapsedMs() - age : -Infinity
       root.monthView = month
       root.calendarDates = dates
       root.showSelectedDay()
@@ -531,7 +597,7 @@ QtObject {
         root.calendarDates = ({})
         root.monthView = null
         root.pendingMonth = null
-        root.lastAgendaRangeRefreshMs = 0
+        root.lastAgendaAttempt = null
         root.prefetchAttempts = ({})
         root.today = new Date()
         root.now = root.today
@@ -575,11 +641,13 @@ QtObject {
   }
 
   property Process cacheProcess: Process {
-    command: [root.cacheTimeoutCommand, "2s", "nice", "-n", "10", root.pythonCommand, "-I", root.helperPath, "--cached", "--range-start", root.cacheProcessRangeStartKey, "--range-end", root.cacheProcessRangeEndKey]
+    command: [root.cacheTimeoutCommand, "2s", "nice", "-n", "10", root.pythonCommand, "-I", root.helperPath, "--cached", "--exclude-snapshot", "", "--range-start", root.cacheProcessRangeStartKey, "--range-end", root.cacheProcessRangeEndKey]
     stdout: SplitParser {
       onRead: data => {
-        if (!root.agendaRequestCancelled && root.cacheProcessPending)
-          root.applyAgendaPayload(data, root.cacheProcessRangeStartKey, root.cacheProcessRangeEndKey)
+        if (!root.agendaRequestCancelled && root.cacheProcessPending && root.applyAgendaPayload(data, root.cacheProcessRangeStartKey, root.cacheProcessRangeEndKey) && root.monthView.state === "ok") {
+          const month = root.monthView
+          root.lastAgendaAttempt = root.completedAttempt(root.agendaRangeKey, month.snapshot, month.updatedAt * 1000)
+        }
       }
     }
     function settle() {
@@ -614,11 +682,22 @@ QtObject {
     // signal again in main(), and for its worker).
     command: [root.agendaSetprivCommand, "--pdeathsig", "TERM", "timeout",
       // One month worker has a 45-second deadline; also bound the bridge.
-      "55s", "setpriv", "--pdeathsig", "TERM", "nice", "-n", "10", root.pythonCommand, "-I", root.helperPath, "--range-start", root.agendaProcessRangeStartKey, "--range-end", root.agendaProcessRangeEndKey, "--max-age", String(root.agendaForceRefresh ? 0 : root.agendaRefreshIntervalMs / 1000)].concat(root.agendaPrefetch ? ["--cache-only"] : [])
+      "55s", "setpriv", "--pdeathsig", "TERM", "nice", "-n", "10", root.pythonCommand, "-I", root.helperPath, "--range-start", root.agendaProcessRangeStartKey, "--range-end", root.agendaProcessRangeEndKey, "--exclude-snapshot", root.agendaExcludedSnapshot, "--max-age", String(root.agendaForceRefresh ? 0 : root.agendaRefreshIntervalMs / 1000)].concat(root.agendaPrefetch ? ["--cache-only"] : [])
     stdout: SplitParser {
       onRead: data => {
-        if (root.agendaPrefetch || root.agendaRequestCancelled || !root.agendaProcessPending)
+        if (root.agendaRequestCancelled || !root.agendaProcessPending)
           return
+        if (root.agendaPrefetch) {
+          // A disk hit carries its saved wall timestamp after the digest.
+          const fields = /^([0-9a-f]{64})(?: ([0-9]{1,12}))?$/.exec(data)
+          if (fields && (fields[2] === undefined || Number(fields[2]) <= 253402300799)) {
+            root.agendaResultReceipt = {
+              snapshot: fields[1],
+              diskUpdatedMs: fields[2] === undefined ? undefined : Number(fields[2]) * 1000
+            }
+          }
+          return
+        }
         if (root.applyAgendaPayload(data, root.agendaProcessRangeStartKey, root.agendaProcessRangeEndKey))
           root.agendaPayloadApplied = true
       }
@@ -629,7 +708,7 @@ QtObject {
       root.agendaProcessPending = false
       if (root.agendaPrefetch) {
         if (root.agendaActive || root.backgroundActive)
-          root.finishPrefetch()
+          root.finishPrefetch(ok && root.agendaResultReceipt !== null)
         else {
           root.agendaRequestCancelled = false
           root.agendaPrefetch = false
@@ -647,8 +726,9 @@ QtObject {
         Qt.callLater(root.requestAgendaDate)
         return
       }
-      root.lastAgendaRangeKey = completedRangeKey
-      root.lastAgendaRangeRefreshMs = Date.now()
+      const month = root.monthIsCurrent() ? root.monthView : null
+      const reused = ok && root.agendaPayloadApplied && month?.cached
+      root.lastAgendaAttempt = root.completedAttempt(completedRangeKey, month?.snapshot || root.agendaExcludedSnapshot, reused ? month.updatedAt * 1000 : undefined)
       if (!ok || !root.agendaPayloadApplied)
         root.agendaState = root.lastAgendaRefreshMs > 0 ? "partial" : "error"
       Qt.callLater(root.schedulePrefetch)

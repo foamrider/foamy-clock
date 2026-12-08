@@ -7,6 +7,9 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
 const path = require('node:path')
+const {createHash} = require('node:crypto')
+const {spawnSync} = require('node:child_process')
+const os = require('node:os')
 const Model = require('../Model.js')
 const I18n = require('./i18n.cjs')
 
@@ -51,11 +54,14 @@ function service(inputs = {}) {
     constructor(...args) { if (args.length === 0) super(clock.ms); else super(...args) }
     static now() { return clock.ms }
   }
+  let elapsed = 0
+  const warnings = []
   const cacheProcess = process()
   const agendaProcess = process()
   const deferred = []
   const root = {
     agendaProcess, cacheProcess,
+    cooldownClock: {elapsedMs: () => elapsed},
     activated: true, agendaEnabled: true, backgroundRefresh: true, demanded: true, monthsAhead: 3, weekStart: 1,
     today: new Date(2026, 8, 27), selectedDateKey: '2026-08-31',
     agendaRangeStartKey: SEPTEMBER.start, agendaRangeEndKey: SEPTEMBER.end,
@@ -63,8 +69,8 @@ function service(inputs = {}) {
     agendaState: 'loading', selectedCalendars: 0,
     lastAgendaRefreshMs: 0, agendaProcessRangeStartKey: '', agendaProcessRangeEndKey: '',
     cacheProcessRangeStartKey: '', cacheProcessRangeEndKey: '', agendaRequestCancelled: false, agendaPrefetch: false,
-    agendaRefreshPending: false, prefetchAttempts: {}, agendaForceRefresh: false, agendaPayloadApplied: false,
-    lastAgendaRangeRefreshMs: 0, lastAgendaRangeKey: '', agendaRefreshIntervalMs: INTERVAL,
+    agendaRefreshPending: false, prefetchAttempts: {}, agendaForceRefresh: false, agendaPayloadApplied: false, agendaExcludedSnapshot: '', agendaResultReceipt: null,
+    lastAgendaAttempt: null, agendaRefreshIntervalMs: INTERVAL,
     agendaReset() {},
     get now() { return new FixedDate() },
     // QML bindings node cannot evaluate, repeated from ClockService.qml:
@@ -76,15 +82,17 @@ function service(inputs = {}) {
   }
   Object.assign(root, inputs)
   const context = vm.createContext({root, service: root, cacheProcess, agendaProcess, Model, Date: FixedDate,
-    Qt: {callLater: fn => deferred.push(fn)}, FoamyI18n: i18n})
+    Qt: {callLater: fn => deferred.push(fn)}, FoamyI18n: i18n, console: {warn: message => warnings.push(message)}})
   vm.runInContext(engine + footer, context)
-  for (const name of ['monthIsCurrent', 'showSelectedDay', 'showDay', 'requestAgendaDate', 'prefetchRanges', 'schedulePrefetch',
+  for (const name of ['monthIsCurrent', 'showSelectedDay', 'showDay', 'requestAgendaDate', 'prefetchRanges', 'latestAttempt', 'completedAttempt', 'refreshDue', 'schedulePrefetch',
     'finishPrefetch', 'resetAgendaView', 'refreshAgenda', 'applyAgendaPayload', 'dotsForDate', 'dateIsIncomplete']) root[name] = context[name]
   return {
     root, cacheProcess, agendaProcess, deferred, context,
     get starts() { return cacheProcess.starts + agendaProcess.starts },
     get signals() { return agendaProcess.signals },
-    advance(ms) { clock.ms += ms },
+    warnings,
+    advance(ms) { clock.ms += ms; elapsed += ms },
+    adjustWall(ms) { clock.ms += ms },
     nowMs() { return clock.ms },
     // Run what Qt.callLater queued, as the event loop would.
     flush() { for (let i = 0; deferred.length > 0; i++) { assert.ok(i < 20, 'callLater loop'); deferred.shift()() } },
@@ -105,7 +113,8 @@ function month(fx, {range = SEPTEMBER, events, on, state = 'ok', updatedAt = Mat
     const key = Model.keyForDate(new Date(y, m - 1, d + i))
     dates[key] = {events: on[key] || [], state, complete: true, updatedAt, cached: false}
   }
-  return {date: range.start, rangeEnd: range.end, state, complete: true, selectedCalendars: 1, updatedAt, cached: false, dates, events}
+  const snapshot = createHash('sha256').update(JSON.stringify({updatedAt, events, state})).digest('hex')
+  return {date: range.start, rangeEnd: range.end, snapshot, state, complete: true, selectedCalendars: 1, updatedAt, cached: false, dates, events}
 }
 
 // The lines calendar-events.py emit_view() prints for a month.
@@ -430,7 +439,7 @@ test('prefetch: one month at a time, nearest first, the shown month skipped, the
     assert.equal(fx.signals, 0)
     // agendaProcess.onExited for a prefetch, then the request it queues.
     fx.agendaProcess.running = false
-    fx.root.finishPrefetch()
+    fx.root.finishPrefetch(true)
     assert.equal(fx.root.agendaPrefetch, false)
     fx.flush()
   }
@@ -454,7 +463,7 @@ test('a new visible month preempts a prefetch, then reads the disk', () => {
   assert.equal(fx.signals, 1)
   assert.equal(fx.cacheProcess.running, false)
   fx.agendaProcess.running = false
-  fx.root.finishPrefetch()
+  fx.root.finishPrefetch(true)
   fx.flush()
   assert.equal(fx.cacheProcess.running, true)
   assert.deepEqual([fx.root.cacheProcessRangeStartKey, fx.root.cacheProcessRangeEndKey], [OCTOBER.start, OCTOBER.end])
@@ -468,7 +477,7 @@ test('a manual refresh interrupts a prefetch and runs forced', () => {
   fx.root.refreshAgenda(true)
   assert.equal(fx.signals, 1)
   fx.agendaProcess.running = false
-  fx.root.finishPrefetch()
+  fx.root.finishPrefetch(true)
   fx.flush()
   assert.equal(fx.agendaProcess.starts, 2)
   assert.equal(fx.agendaProcess.running, true)
@@ -533,7 +542,7 @@ test('closed with background updates: this month and the months ahead, one per c
     assert.equal(fx.root.agendaPrefetch, true)
     assert.deepEqual([fx.root.agendaProcessRangeStartKey, fx.root.agendaProcessRangeEndKey], range)
     fx.agendaProcess.running = false
-    fx.root.finishPrefetch()
+    fx.root.finishPrefetch(true)
     assert.equal(fx.deferred.length, 0, 'no foreground request while closed')
   }
   fx.root.schedulePrefetch()
@@ -554,7 +563,11 @@ test('never-attempted months first, then the oldest attempt', () => {
     const fx = service()
     deliver(fx, month(fx))
     const ranges = plain(fx.root.prefetchRanges())
-    fx.root.prefetchAttempts = Object.fromEntries(Object.entries(row.ages).map(([i, minutes]) => [key(ranges[i]), fx.nowMs() - minutes * MINUTE]))
+    fx.advance(120 * MINUTE)
+    fx.root.prefetchAttempts = Object.fromEntries(Object.entries(row.ages).map(([i, minutes]) => {
+      const time = fx.root.cooldownClock.elapsedMs() - minutes * MINUTE
+      return [key(ranges[i]), {key: key(ranges[i]), finishedMs: time, refreshFromMs: time, snapshot: ''}]
+    }))
     fx.root.schedulePrefetch()
     assert.equal(fx.root.agendaProcessRangeStartKey, ranges[row.expected].start, row.name)
   }
@@ -570,14 +583,237 @@ test('a fresh month asks Evolution for nothing; a stale one is refreshed once; a
   assert.equal(fx.agendaProcess.starts, 1)
   assert.equal(fx.root.agendaPrefetch, false)
   assert.equal(fx.root.agendaForceRefresh, false)
-  // What agendaProcess.onExited records after a run that committed no month
-  // (node cannot run the handler).
   fx.agendaProcess.running = false
-  fx.root.lastAgendaRangeKey = fx.root.agendaRangeKey
-  fx.root.lastAgendaRangeRefreshMs = fx.nowMs()
+  callbacks(fx, 'agendaProcess').settle(false)
+  fx.adjustWall(-60 * MINUTE)
+  fx.advance(INTERVAL - 1)
   fx.root.requestAgendaDate()
   assert.equal(fx.agendaProcess.starts, 1)
-  fx.advance(INTERVAL)
+  fx.advance(1)
   fx.root.requestAgendaDate()
   assert.equal(fx.agendaProcess.starts, 2)
+  assert.equal(fx.root.agendaExcludedSnapshot, fx.root.monthView.snapshot, 'the expired retry excludes the observed snapshot')
+})
+
+test('a future-dated saved month shows its events and starts a visible refresh', () => {
+  const fx = service({monthsAhead: 0})
+  deliver(fx, month(fx))
+  fx.root.requestAgendaDate()
+  assert.equal(fx.starts, 0, 'the initial fresh disk snapshot avoids a worker')
+  fx.adjustWall(-60 * MINUTE)
+  fx.root.requestAgendaDate()
+  assert.deepEqual(fx.titles(), ['Planning'])
+  assert.equal(fx.agendaProcess.starts, 1)
+})
+
+test('a failed background save reports failure and retries once after the elapsed interval', () => {
+  const fx = service({activated: false, demanded: false, monthsAhead: 0})
+  const agenda = callbacks(fx, 'agendaProcess')
+  fx.root.schedulePrefetch()
+  fx.agendaProcess.running = false
+  agenda.settle(false)
+  fx.flush()
+  assert.equal(fx.warnings.length, 1)
+  fx.adjustWall(-60 * MINUTE)
+  fx.advance(INTERVAL - 1)
+  fx.root.schedulePrefetch()
+  assert.equal(fx.starts, 1)
+  fx.advance(1)
+  fx.root.schedulePrefetch()
+  assert.equal(fx.starts, 2)
+  fx.agendaProcess.running = false
+  agenda.read('a'.repeat(64))
+  agenda.settle(true)
+  fx.flush()
+  fx.adjustWall(120 * MINUTE)
+  fx.root.schedulePrefetch()
+  assert.equal(fx.starts, 2, 'a later wall time does not shorten the cooldown')
+  assert.equal(fx.warnings.length, 1, 'the recovered save succeeds')
+})
+
+test('a newer disk update is reused when an older visible attempt has expired', () => {
+  const fx = service({monthsAhead: 0})
+  deliver(fx, month(fx))
+  fx.root.refreshAgenda(true)
+  fx.agendaProcess.running = false
+  callbacks(fx, 'agendaProcess').settle(false)
+  fx.advance(INTERVAL)
+  // The background worker updated this range while the user browsed another month.
+  fx.root.monthView = null
+  fx.root.requestAgendaDate()
+  const cache = callbacks(fx, 'cacheProcess')
+  for (const line of wire(month(fx))) cache.read(line)
+  fx.cacheProcess.running = false
+  cache.settle(true)
+  fx.flush()
+  assert.equal(fx.agendaProcess.starts, 1)
+})
+
+function bridgeFixture(t, demanded = true) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'clock-handoff-'))
+  t.after(() => fs.rmSync(directory, {recursive: true, force: true}))
+  const fx = service({monthsAhead: 0, demanded, helperPath: 'calendar-events.py'})
+  function bridge(args, title, expectedStatus = 0) {
+    const child = spawnSync('/usr/bin/python3', ['-B', '-I', path.join(__dirname, 'agenda_bridge.py'), ...args], {
+      encoding: 'utf8', timeout: 5000,
+      env: {PATH: '/usr/bin', TZ: 'UTC', HOME: directory, XDG_CACHE_HOME: directory, CLOCK_TEST_CASE: JSON.stringify({nowMs: fx.nowMs(), title})}
+    })
+    assert.equal(child.status, expectedStatus, child.stderr)
+    return {ran: child.stderr.trim() === 'worker', lines: child.stdout.trim().split('\n').filter(Boolean)}
+  }
+  const range = ['--range-start', SEPTEMBER.start, '--range-end', SEPTEMBER.end]
+  function request() {
+    if (!fx.root.demanded) fx.root.schedulePrefetch()
+    else fx.root.requestAgendaDate()
+  }
+  function complete(name, title, expectedStatus = 0) {
+    assert.equal(fx[name].running, true, 'the scheduler started ' + name)
+    const block = slice('ClockService.qml', '  property Process ' + name + ': Process {', '\n  }\n')
+    const command = block.slice(block.indexOf('    command: ') + 13, block.indexOf('\n    stdout:'))
+    const argv = vm.runInContext(command, fx.context)
+    const output = bridge(argv.slice(argv.indexOf(fx.root.helperPath) + 1), title, expectedStatus)
+    const callback = callbacks(fx, name)
+    for (const line of output.lines) callback.read(line)
+    fx[name].running = false
+    callback.settle(expectedStatus === 0)
+    fx.flush()
+    return output
+  }
+  return {fx, directory, bridge, range, request, complete}
+}
+
+test('a due scheduler request refreshes an unchanged disk snapshot after a ten-minute rollback, and reuses a replacement', async t => {
+  for (const mode of ['foreground', 'background', 'initial disk read', 'reopened after background refresh']) {
+    for (const replaced of [false, true]) {
+      await t.test(mode + (replaced ? ', replaced on disk' : ', unchanged on disk'), t => {
+        const {fx, bridge, range, request, complete} = bridgeFixture(t, mode !== 'background')
+        if (mode === 'initial disk read') {
+          bridge(range, 'Original')
+          request()
+          assert.equal(complete('cacheProcess', 'Unused').ran, false)
+          assert.equal(fx.agendaProcess.starts, 0)
+        } else {
+          if (mode === 'background') request()
+          else fx.root.refreshAgenda(true)
+          assert.equal(complete('agendaProcess', 'Original').ran, true)
+        }
+        if (mode === 'reopened after background refresh') {
+          fx.root.demanded = false
+          fx.advance(INTERVAL)
+          request()
+          assert.equal(complete('agendaProcess', 'Background update').ran, true)
+        }
+        fx.adjustWall(-10 * MINUTE)
+        // A genuinely later write can even carry the same wall timestamp.
+        fx.advance(10 * MINUTE)
+        if (replaced) assert.equal(bridge(range, 'Replacement').ran, true)
+        fx.advance(20 * MINUTE - 1)
+        const starts = fx.starts
+        request()
+        assert.equal(fx.starts, starts, 'the cooldown still has one millisecond left')
+        fx.advance(1)
+        if (mode === 'reopened after background refresh') fx.root.demanded = true
+        request()
+        assert.equal(complete('agendaProcess', 'Refreshed').ran, !replaced)
+        if (mode !== 'background') assert.deepEqual(fx.titles(), [replaced ? 'Replacement' : 'Refreshed'])
+        const disk = bridge(['--cached', ...range], 'Unused')
+        assert.equal(JSON.parse(disk.lines[1]).events[0].title, replaced ? 'Replacement' : 'Refreshed')
+      })
+    }
+  }
+})
+
+test('closing the popup preserves the elapsed deadline across a background cache read', async t => {
+  for (const closeMinute of [20, 30]) {
+    for (const replaced of [false, true]) {
+      await t.test(`close at minute ${closeMinute}, ${replaced ? 'newer' : 'same'} snapshot`, t => {
+        const {fx, bridge, range, request, complete} = bridgeFixture(t)
+        fx.root.refreshAgenda(true)
+        assert.equal(complete('agendaProcess', 'Original').ran, true)
+        fx.advance(10 * MINUTE)
+        fx.adjustWall(-10 * MINUTE)
+        if (replaced) assert.equal(bridge(range, 'Replacement').ran, true)
+        fx.advance((closeMinute - 10) * MINUTE)
+        fx.root.demanded = false
+        request()
+        const dueMinute = replaced ? 40 : 30
+        assert.equal(complete('agendaProcess', 'Refreshed').ran, closeMinute === dueMinute)
+        if (closeMinute < dueMinute) {
+          const disk = bridge(['--cached', ...range], 'Unused')
+          assert.equal(JSON.parse(disk.lines[1]).events[0].title, replaced ? 'Replacement' : 'Original')
+          fx.advance((dueMinute - closeMinute) * MINUTE - 1)
+          request()
+          assert.equal(fx.agendaProcess.running, false)
+          fx.advance(1)
+          request()
+          assert.equal(complete('agendaProcess', 'Refreshed').ran, true, 'worker runs at the snapshot deadline')
+        }
+      })
+    }
+  }
+})
+
+test('a failed save and a live query yielding identical bytes each get a full retry interval', t => {
+  const {fx, directory, request, complete} = bridgeFixture(t)
+  fx.root.refreshAgenda(true)
+  assert.equal(complete('agendaProcess', 'Original').ran, true)
+  fx.root.demanded = false
+  const lock = path.join(directory, 'foamy-clock', '.agenda.lock')
+  fs.unlinkSync(lock)
+  fs.mkdirSync(lock)
+  for (const status of [3, 0, 0]) {
+    fx.adjustWall(-INTERVAL)
+    fx.advance(INTERVAL - 1)
+    if (status !== 3) {
+      request()
+      assert.equal(fx.agendaProcess.running, false, 'the previous attempt still has a millisecond left')
+    }
+    fx.advance(1)
+    request()
+    assert.equal(complete('agendaProcess', 'Original', status).ran, true)
+    if (status === 3) fs.rmdirSync(lock)
+  }
+  assert.equal(fx.warnings.length, 1)
+})
+
+test('reopening shows the replacement found by prefetch and keeps its deadline', t => {
+  const {fx, bridge, range, request, complete} = bridgeFixture(t)
+  fx.root.refreshAgenda(true)
+  complete('agendaProcess', 'Original')
+  fx.advance(10 * MINUTE)
+  fx.adjustWall(-10 * MINUTE)
+  bridge(range, 'Replacement')
+  fx.advance(10 * MINUTE)
+  fx.root.demanded = false
+  request()
+  assert.equal(complete('agendaProcess', 'Unused').ran, false)
+  fx.advance(5 * MINUTE)
+  fx.root.demanded = true
+  request()
+  assert.equal(complete('agendaProcess', 'Unused').ran, false)
+  assert.deepEqual(fx.titles(), ['Replacement'])
+  fx.advance(15 * MINUTE - 1)
+  request()
+  assert.equal(fx.agendaProcess.running, false)
+  fx.advance(1)
+  request()
+  assert.equal(complete('agendaProcess', 'Refreshed').ran, true)
+})
+
+test('a manual live refresh supersedes the earlier prefetch deadline even with identical bytes', t => {
+  const {fx, request, complete} = bridgeFixture(t, false)
+  request()
+  assert.equal(complete('agendaProcess', 'Original').ran, true)
+  fx.advance(15 * MINUTE)
+  fx.adjustWall(-15 * MINUTE)
+  fx.root.demanded = true
+  fx.root.refreshAgenda(true)
+  assert.equal(complete('agendaProcess', 'Original').ran, true)
+  fx.root.demanded = false
+  fx.advance(15 * MINUTE)
+  request()
+  assert.equal(fx.agendaProcess.running, false, 'the superseded prefetch deadline starts no worker')
+  fx.advance(15 * MINUTE)
+  request()
+  assert.equal(complete('agendaProcess', 'Refreshed').ran, true)
 })
