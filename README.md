@@ -165,15 +165,7 @@ tests/validate.sh                        # kit checks, linters, formatters, then
 tests/validate.sh --ci                   # what CI runs: no Quickshell, no Omarchy host
 ```
 
-`tests/suite.sh` runs the tests on their own (`--ci`: node and the helper's
-Python tests only; `--fast`: everything but the offscreen runtime tests):
-
-```sh
-for t in tests/*-test.js tests/i18n.test.cjs; do node "$t"; done
-python3 -I -m unittest discover -s tests -p 'test_*.py'
-python3 tests/runtime.py                 # offscreen on foamy-kit's host shells; needs foamy-kit (FOAMY_KIT)
-python3 "$FOAMY_KIT/preview/i18n_runtime.py" .   # the catalogs in a live shell
-```
+See [tests/suite.sh](tests/suite.sh) for the Node, Python and offscreen test commands.
 
 The runtime test runs once per release available to foamy-kit. Set
 `FOAMY_HOST_45` or `FOAMY_HOST_46` to the extracted release's `shell`
