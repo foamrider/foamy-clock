@@ -274,7 +274,7 @@ function callbacks(fx, name) {
 function switchZone(fx, name) {
   fx.root.timeZoneProcessPending = true
   fx.context.timeZoneOutput = {text: '/usr/share/zoneinfo/' + name}
-  fx.context.resolvedOnce = true
+  fx.context.lastPath = '/usr/share/zoneinfo/' + fx.root.timeZoneName
   callbacks(fx, 'timeZoneProcess').settle(true)
 }
 
