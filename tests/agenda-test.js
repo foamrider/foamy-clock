@@ -274,9 +274,27 @@ function callbacks(fx, name) {
 function switchZone(fx, name) {
   fx.root.timeZoneProcessPending = true
   fx.context.timeZoneOutput = {text: '/usr/share/zoneinfo/' + name}
-  fx.context.resolvedOnce = true
+  fx.context.lastPath = '/usr/share/zoneinfo/' + fx.root.timeZoneName
   callbacks(fx, 'timeZoneProcess').settle(true)
 }
+
+test('restoring the same timezone replaces a month loaded during the outage', () => {
+  const fx = service({timeZoneName: 'Europe/Oslo', monthsAhead: 0})
+  const lookup = callbacks(fx, 'timeZoneProcess')
+  const oslo = '/usr/share/zoneinfo/Europe/Oslo'
+  fx.context.lastPath = oslo
+  fx.root.timeZoneProcessPending = true
+  lookup.settle(false)
+  assert.equal(fx.root.timeZoneName, 'Europe/Oslo')
+  deliver(fx, month(fx))
+  assert.deepEqual(fx.titles(), ['Planning'])
+  fx.context.timeZoneOutput = {text: oslo}
+  fx.root.timeZoneProcessPending = true
+  lookup.settle(true)
+  fx.flush()
+  assert.equal(fx.cacheProcess.running, true, 'read the open month after the original zone returns')
+  assert.deepEqual(fx.titles(), [])
+})
 
 for (const source of ['agendaProcess', 'cacheProcess']) {
   test('a timezone switch replaces an in-flight ' + source + ' for the same month', () => {
