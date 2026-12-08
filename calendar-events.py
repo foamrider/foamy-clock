@@ -652,6 +652,11 @@ def cached_view(start: date, end: date, path: Path | None = None, *, zone: str |
     return payload
 
 
+def snapshot_id(payload: dict[str, Any]) -> str:
+    # cached marks transport from disk and is not part of the stored snapshot's identity.
+    return hashlib.sha256(encode({**payload, "cached": True})).hexdigest()
+
+
 def store_view(payload: dict[str, Any], path: Path | None = None, *, zone: str | None = None) -> bool:
     if not valid_payload(payload) or payload["state"] not in ("ok", "partial"):
         return False
@@ -782,7 +787,9 @@ def emit_view(payload):
         print(raw.decode("utf-8"), flush=True)
 
 
-def refreshed_view(start: date, end: date, path: Path | None = None, *, zone: str | None = None) -> dict[str, Any]:
+def refreshed_view(
+    start: date, end: date, path: Path | None = None, *, zone: str | None = None
+) -> tuple[dict[str, Any], bool]:
     if zone is None:
         zone = str(local_timezone())
     command = [
@@ -802,11 +809,15 @@ def refreshed_view(start: date, end: date, path: Path | None = None, *, zone: st
         fresh = base_payload(start, end, "error")
     fresh = merge_month(fresh, cached_view(start, end, path, zone=zone))
     try:
-        store_view(fresh, path, zone=zone)
+        saved = store_view(fresh, path, zone=zone)
     except OSError:
-        # A cache failure must not discard the usable live result.
-        fresh["state"] = "partial" if fresh["state"] == "ok" else fresh["state"]
-    return fresh if str(local_timezone()) == zone else base_payload(start, end, "error")
+        saved = False
+    if str(local_timezone()) != zone:
+        return base_payload(start, end, "error"), False
+    # A foreground request can still use the complete live events if saving failed.
+    if not saved and fresh["state"] == "ok":
+        fresh["state"] = "partial"
+    return fresh, saved
 
 
 def exit_with_parent() -> None:
@@ -832,12 +843,18 @@ def main() -> int:
         action="store_true",
         help="refresh the bounded disk cache without sending event data to the shell",
     )
+    parser.add_argument(
+        "--exclude-snapshot", help="return a cache receipt and refresh if this snapshot is still on disk"
+    )
     parser.add_argument("--max-age", type=int, default=0)
     parser.add_argument("--range-start", type=date.fromisoformat, required=True)
     parser.add_argument("--range-end", type=date.fromisoformat, required=True)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--worker-zone", help=argparse.SUPPRESS)
     arguments = parser.parse_args()
+    excluded = arguments.exclude_snapshot
+    if excluded and not re.fullmatch(r"[a-f0-9]{64}", excluded):
+        parser.error("invalid snapshot receipt")
     start, end = arguments.range_start, arguments.range_end
     if not 0 < (end - start).days <= MAX_QUERY_DAYS:
         parser.error("range must contain 1-42 days")
@@ -854,21 +871,34 @@ def main() -> int:
         return 0
     # The bridge never imports GI. Disk reads, the worker's month response,
     # and every shell message have independent byte limits.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGTERM, lambda signum, _: sys.exit(128 + signum))
     zone = str(local_timezone())
     cached = cached_view(start, end, zone=zone)
     age = datetime.now().timestamp() - cached["updatedAt"]
     reusable = cached["state"] == "ok" and 0 <= age < min(86400, arguments.max_age)
-    payload = cached if arguments.cached or reusable else refreshed_view(start, end, zone=zone)
-    if (arguments.cached or reusable) and payload["state"] in ("ok", "partial"):
-        try:
-            touch_view(start, end, zone=zone)
-        except OSError:
-            pass  # Cache access-order maintenance does not invalidate saved data.
+    receipt = snapshot_id(cached) if excluded is not None else ""
+    if arguments.cached or (reusable and (not excluded or receipt != excluded)):
+        payload = cached
+        saved = payload["state"] in ("ok", "partial")
+        if saved:
+            try:
+                touch_view(start, end, zone=zone)
+            except OSError:
+                pass  # Cache access-order maintenance does not invalidate saved data.
+    else:
+        payload, saved = refreshed_view(start, end, zone=zone)
+        if saved and excluded is not None:
+            receipt = snapshot_id(payload)
     if not valid_payload(payload) or str(local_timezone()) != zone:
         payload = base_payload(start, end, "error")
-    if not arguments.cache_only:
-        emit_view(payload)
+        saved = False
+    if arguments.cache_only:
+        if excluded is not None:
+            # Only a reused snapshot carries its previous update time. A live
+            # query can legitimately save identical bytes after a clock change.
+            print(f"{receipt} {payload['updatedAt']}" if saved and payload["cached"] else receipt)
+        return 0 if saved else 3
+    emit_view({**payload, "snapshot": receipt} if excluded is not None else payload)
     return 0
 
 

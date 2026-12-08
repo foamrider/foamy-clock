@@ -542,7 +542,7 @@ class CalendarEventsTest(unittest.TestCase):
                 good["selectedCalendars"] = 2
                 self.assertTrue(CALENDAR_EVENTS.store_view(good, path))
                 with patch.object(CALENDAR_EVENTS, "run_bounded_worker", return_value=fresh):
-                    result = CALENDAR_EVENTS.refreshed_view(start, end, path)
+                    result, _ = CALENDAR_EVENTS.refreshed_view(start, end, path)
                 stored = CALENDAR_EVENTS.cached_view(start, end, path)
                 self.assertEqual((result["selectedCalendars"], stored["selectedCalendars"]), (expected, expected))
 
@@ -602,7 +602,7 @@ class CalendarEventsTest(unittest.TestCase):
             start, end = date(2026, 8, 24), date(2026, 10, 5)
             for fresh in (None, self.payload("partial")):
                 with patch.object(CALENDAR_EVENTS, "run_bounded_worker", return_value=fresh):
-                    result = CALENDAR_EVENTS.refreshed_view(start, end, path)
+                    result, _ = CALENDAR_EVENTS.refreshed_view(start, end, path)
                 self.assertEqual(result["events"], good["events"])
                 self.assertEqual(result["dates"]["2026-08-24"]["events"], [0])
                 self.assertEqual(result["state"], "partial")
@@ -613,7 +613,7 @@ class CalendarEventsTest(unittest.TestCase):
                 self.assertEqual(cached["dates"], result["dates"])
                 self.assertTrue(CALENDAR_EVENTS.valid_payload(cached))
             with patch.object(CALENDAR_EVENTS, "run_bounded_worker", return_value=good):
-                recovered = CALENDAR_EVENTS.refreshed_view(start, end, path)
+                recovered, _ = CALENDAR_EVENTS.refreshed_view(start, end, path)
             self.assertEqual(recovered["state"], "ok")
             self.assertFalse(any(day["cached"] for day in recovered["dates"].values()))
 
@@ -707,7 +707,7 @@ class CalendarEventsTest(unittest.TestCase):
     def test_missing_cache_and_failed_live_view_stay_unavailable(self):
         with TemporaryDirectory() as directory:
             with patch.object(CALENDAR_EVENTS, "run_bounded_worker", return_value=None):
-                result = CALENDAR_EVENTS.refreshed_view(
+                result, _ = CALENDAR_EVENTS.refreshed_view(
                     date(2026, 8, 24), date(2026, 10, 5), Path(directory) / "cache.json"
                 )
         self.assertEqual(result["state"], "error")
@@ -974,7 +974,7 @@ class CalendarEventsTest(unittest.TestCase):
                 patch.object(CALENDAR_EVENTS, "run_bounded_worker", return_value=fresh),
                 patch.object(CALENDAR_EVENTS.os, "replace", side_effect=OSError("disk full")),
             ):
-                result = CALENDAR_EVENTS.refreshed_view(start, end, path)
+                result, _ = CALENDAR_EVENTS.refreshed_view(start, end, path)
             self.assertEqual([event["title"] for event in result["events"]], ["New"])
             self.assertEqual(result["state"], "partial")
             views = CALENDAR_EVENTS.read_cache(path)["views"]
@@ -1052,6 +1052,41 @@ class CalendarEventsTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 2)
                     self.assertEqual(result.stdout, "")
             self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_cache_save_failures_keep_live_events_and_fail_cache_only_requests(self):
+        start = date(2026, 8, 24)
+        end = start + timedelta(days=42)
+        old = self.payload(events=[self.event(title="Saved")])
+        live = self.payload(events=[self.event(title="Live")])
+        argv = [str(MODULE_PATH), "--range-start", str(start), "--range-end", str(end)]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "agenda.json"
+            self.assertTrue(CALENDAR_EVENTS.store_view(old, path))
+            with (
+                patch.object(CALENDAR_EVENTS, "default_cache_path", return_value=path),
+                patch.object(CALENDAR_EVENTS, "run_bounded_worker", return_value=live),
+            ):
+                for failure in ("lock", "replace"):
+                    for cache_only in (False, True):
+                        with (
+                            self.subTest(failure=failure, cache_only=cache_only),
+                            patch.object(sys, "argv", argv + (["--cache-only"] if cache_only else [])),
+                            patch.object(CALENDAR_EVENTS, "cache_lock", return_value=contextlib.nullcontext(False))
+                            if failure == "lock"
+                            else patch.object(os, "replace", side_effect=OSError("read-only filesystem")),
+                            contextlib.redirect_stdout(io.StringIO()) as output,
+                        ):
+                            status = CALENDAR_EVENTS.main()
+                            if cache_only:
+                                self.assertNotEqual(status, 0)
+                                self.assertEqual(output.getvalue(), "")
+                            else:
+                                self.assertEqual(status, 0)
+                                header, chunk, end_marker = map(json.loads, output.getvalue().splitlines())
+                                self.assertEqual(header["state"], "partial")
+                                self.assertEqual(chunk["events"], live["events"])
+                                self.assertEqual(end_marker["kind"], "month-end")
+                            self.assertEqual(CALENDAR_EVENTS.cached_view(start, end, path)["events"], old["events"])
 
     def test_cache_only_refresh_persists_without_shell_output(self):
         start = date(2026, 8, 24)
@@ -1606,7 +1641,7 @@ class CalendarEventsTest(unittest.TestCase):
             patch.object(CALENDAR_EVENTS, "run_bounded_worker", worker),
         ):
             path = Path(directory) / "agenda.json"
-            shown = CALENDAR_EVENTS.refreshed_view(start, end, path)
+            shown, _ = CALENDAR_EVENTS.refreshed_view(start, end, path)
             self.assertEqual(shown["state"], "error", "the Tokyo worker reported a complete month for Oslo")
             self.assertEqual(CALENDAR_EVENTS.cached_view(start, end, path)["state"], "missing")
 
@@ -1638,7 +1673,7 @@ class CalendarEventsTest(unittest.TestCase):
                     patch.object(CALENDAR_EVENTS, "cache_lock", acquire),
                     patch.object(CALENDAR_EVENTS, "run_bounded_worker", worker),
                 ):
-                    shown = CALENDAR_EVENTS.refreshed_view(start, end, path)
+                    shown, _ = CALENDAR_EVENTS.refreshed_view(start, end, path)
                     self.assertEqual(path.read_bytes(), saved, "the previous worker overwrote Tokyo's view")
                     self.assertNotIn("Oslo", [event["title"] for event in shown["events"]])
 

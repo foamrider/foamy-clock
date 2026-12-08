@@ -368,7 +368,7 @@ ShellRoot {
   // early processes is then watched over a fixed window, because the bug it
   // guards against started a worker during shell start, not on any event.
   Component.onCompleted: {
-    Clock.ClockService.localtimePath = Quickshell.env("FOAMY_TZ_FILE")
+    Clock.ClockService.localtimePath = lang === "en" ? Quickshell.env("FOAMY_OUT") + "/dangling-zone" : Quickshell.env("FOAMY_TZ_FILE")
     step(function () {
       return bars.count === 3 && bars.itemAt(2) !== null && Clock.ClockService.refreshMinutes === 45
     }, "the bars and the leader's settings load", function () {
@@ -396,7 +396,7 @@ ShellRoot {
     barLabelCheck()
     button(1).pressed(Qt.LeftButton)
     step(function () {
-      return widget(1).opened && panel(1).popup.bodyItem !== null && service.agendaEvents.length === 2 && !service.agendaLoading && service.timeZoneName === "Europe/Oslo"
+      return widget(1).opened && panel(1).popup.bodyItem !== null && service.agendaEvents.length === 2 && !service.agendaLoading && !service.timeZoneProcessPending && service.timeZoneName === (lang === "en" ? "" : "Europe/Oslo")
     }, "a click opens bar 1 on the saved events", populatedCheck)
   }
 
@@ -453,6 +453,18 @@ ShellRoot {
     check(marked.length > 0, "the agenda rows show the location")
     for (var i = 0; i < marked.length; i++)
       eq(marked[i].textFormat, Text.PlainText, "agenda text is plain text: " + marked[i].text)
+    if (lang === "en") {
+      service.localtimePath = Quickshell.env("FOAMY_TZ_FILE")
+      omarchyIpc("resync")
+      step(function () {
+        return service.timeZoneName === "Europe/Oslo" && cacheStarts.length === 2 && !service.agendaLoading && service.agendaEvents.length === 2
+      }, "repairing the timezone reloads the open agenda for the same month", startPrefetch)
+    } else
+      startPrefetch()
+  }
+
+  function startPrefetch() {
+    var service = Clock.ClockService
     // Switch to the test wrapper so PYTHONPATH's fake gi drives Evolution
     // worker runs from here on, and restore the default 3-month horizon.
     service.pythonCommand = Quickshell.env("FOAMY_TEST_PYTHON")
@@ -878,8 +890,15 @@ ShellRoot {
     }, "IPC open shows the leader's popup for the open resync", function () {
       service.moveMonth(2)
       step(function () {
-        return !service.agendaLoading && !service.timeZoneProcess.running
-      }, "a browsed month two ahead has loaded", resyncOpenCheck)
+        // A month change queues its disk read, visible refresh and prefetches.
+        // Count resync's processes only after that independent work has settled.
+        if (!service.monthIsCurrent() || service.cacheProcessPending || service.agendaProcessPending || service.timeZoneProcess.running)
+          return false
+        return service.prefetchRanges().every(range => {
+          const key = range.start + ":" + range.end
+          return key === service.agendaRangeKey || !!service.prefetchAttempts[key]
+        })
+      }, "the browsed month and its prefetches have settled", resyncOpenCheck)
     })
   }
   function resyncOpenCheck() {
