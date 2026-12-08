@@ -507,7 +507,7 @@ QtObject {
   // timezone changes made from the bar. A non-zoneinfo localtime file uses
   // Qt's zone label.
   property Process timeZoneProcess: Process {
-    // null before the first lookup, empty if the initial lookup failed.
+    // null before the first lookup, empty after a failed lookup.
     property var lastPath: null
     command: ["timeout", "--kill-after=1s", "2s", "readlink", "-e", root.localtimePath]
     stdout: StdioCollector {
@@ -517,13 +517,15 @@ QtObject {
       if (!root.timeZoneProcessPending)
         return
       root.timeZoneProcessPending = false
-      // A failed resync keeps the last known zone. A repair after an initial
-      // failure must replace any agenda loaded in the fallback zone.
-      var path = ok ? String(timeZoneOutput.text || "").trim() : (lastPath || "")
-      var changed = lastPath !== null && path !== lastPath
+      // A failed resync keeps the last known zone. On recovery, replace any
+      // month the helper loaded in the fallback zone during the outage.
+      var path = ok ? String(timeZoneOutput.text || "").trim() : ""
+      var changed = ok && lastPath !== null && path !== lastPath
       lastPath = path
-      var match = path.match(/\/zoneinfo\/(.+)$/)
-      root.timeZoneName = match ? match[1] : ""
+      if (ok) {
+        const match = path.match(/\/zoneinfo\/(.+)$/)
+        root.timeZoneName = match ? match[1] : ""
+      }
       if (changed) {
         root.resetAgendaView()
         root.calendarDates = ({})
