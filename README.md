@@ -75,7 +75,12 @@ months behind it; the footer reads "Updating…" until they arrive. The visible
 month loads first; background months load one at a time and yield when you need
 another month or press Refresh. Fresh cached months are reused. Background work
 uses the configured agenda refresh interval, with due times checked each minute;
-failed attempts wait for that interval before retrying.
+failed attempts wait for that interval before retrying. Moving the system clock
+back does not extend an attempt’s cooldown. A saved update dated in the future
+is treated as stale. When an interval expires, the helper compares the disk
+snapshot with the one the scheduler last saw. Reading the same snapshot after the
+popup closes keeps its original deadline. A fresh replacement can be reused
+even if both snapshots have the same wall-clock timestamp.
 
 Month views are cached across shell restarts; there is no month-cache setting.
 Cached events remain visible while stale data refreshes in the background. The
@@ -109,7 +114,9 @@ checks the assembled month and replaces its previous view only after receiving
 the complete transaction. Resource limits or source failures produce an explicit
 incomplete state; displayed partial counts say how many events are shown.
 Background prefetch uses the same worker and limits, writes to the disk cache,
-and sends no event data to the shell. It does not run alongside a foreground
+and sends no event data to the shell. If the cache cannot be saved, the
+background helper exits with status 3 and the shell logs the failure. An open
+popup can still show events from the live query. Prefetch does not run alongside a foreground
 calendar worker or multiply the shell's in-memory month views.
 
 The private disk cache is limited to 8 MiB and eight recently used views; older

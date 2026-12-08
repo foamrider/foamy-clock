@@ -890,8 +890,15 @@ ShellRoot {
     }, "IPC open shows the leader's popup for the open resync", function () {
       service.moveMonth(2)
       step(function () {
-        return !service.agendaLoading && !service.timeZoneProcess.running
-      }, "a browsed month two ahead has loaded", resyncOpenCheck)
+        // A month change queues its disk read, visible refresh and prefetches.
+        // Count resync's processes only after that independent work has settled.
+        if (!service.monthIsCurrent() || service.cacheProcessPending || service.agendaProcessPending || service.timeZoneProcess.running)
+          return false
+        return service.prefetchRanges().every(range => {
+          const key = range.start + ":" + range.end
+          return key === service.agendaRangeKey || !!service.prefetchAttempts[key]
+        })
+      }, "the browsed month and its prefetches have settled", resyncOpenCheck)
     })
   }
   function resyncOpenCheck() {

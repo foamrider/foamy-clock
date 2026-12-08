@@ -25,7 +25,6 @@ ClockService.qml: block-scope-var-declaration: var declaration in block scope is
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | for (var offset = 0; offset <= ahead; offset++) {
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | for (var range of ranges) {
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | for (var range of ranges) {
-ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var attempted = root.lastAgendaRangeKey === root.agendaRangeKey ? root.lastAgendaRangeRefreshMs : 0
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var attempts = root.prefetchAttempts
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var dates = ({})
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var day = month.dates[key]
@@ -39,7 +38,6 @@ ClockService.qml: block-scope-var-declaration: var declaration in block scope is
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var month = root.pendingMonth
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var payload = JSON.parse(String(raw || ""))
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var seen = new Set()
-ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var updated = root.monthIsCurrent() && root.monthView.state === "ok" ? root.monthView.updatedAt * 1000 : 0
 ClockService.qml: import: Type ClockService not declared as singleton in qmldir but using pragma Singleton
 ClockView.qml: missing-property: Member "background" not found on type "QObject" | readonly property color weekColumnColor: Qt.tint(Commons.Color.popups.background, Qt.alpha(FoamyPalette.text, 0.035))
 ClockView.qml: unqualified: Unqualified access | Accessible.role: service.agendaState === "error" ? Accessible.AlertMessage : Accessible.StaticText
