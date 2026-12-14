@@ -1,5 +1,5 @@
 pragma ComponentBehavior: Bound
-// foamy-kit 0.20.0 1d2829b83659da6ac49562a6b8f03eb3a004c68c556880582afeed8123d048eb — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 c06180172b88ab0daf7b245f85b65b41bc70cdb9981c532327caf7367e7062dc — do not edit; change foamy-kit and run sync
 import QtQuick
 import qs.Commons as Commons
 
@@ -49,7 +49,9 @@ import qs.Commons as Commons
 //
 // `header` and `footer` (Items, null by default) sit above and below the
 // entries across the menu's full width (FoamyDatePicker: a text field, a
-// month); a long menu scrolls only its entries. They draw their own
+// month); a menu with them that is taller than its room scrolls whole,
+// and revealItem(item) scrolls the least that shows `item` (a field, a
+// day the keys moved to). They draw their own
 // padding and dividers. ↑ on the first entry emits leftTop() and ↓ on the
 // last leftBottom(), with no entry highlighted, so the owner can give the
 // keys to its header or footer; focusEntries(edge) takes them back (the
@@ -153,9 +155,11 @@ QtObject {
     _opened = true
     _reserveHolder = null
     _popup = null
+    // The popup, through a popover this one hangs from (its overlay
+    // forwards it).
     for (let item = beyondCard ? anchorItem : null; item && !_popup; item = item.parent)
       if ("foamyPopupOpen" in item)
-        _popup = item
+        _popup = _popupOf(item)
     for (let item = beyondCard ? null : anchorItem; item; item = item.parent)
       if ("foamyMenuReserve" in item) {
         _reserveHolder = item
@@ -167,8 +171,20 @@ QtObject {
     if (keyboard)
       _startOnChoice()
     _overlay.place()
+    // Each open starts at the top (the overlay outlives a close).
+    overlay.scrollTop()
     overlay.reveal()
     overlay.focusEntryKeys()
+  }
+  // A FoamyPopup's body, or a popover's overlay that forwards its popup.
+  function _popupOf(found) {
+    return found.foamyPopupOwner !== undefined ? found.foamyPopupOwner : found
+  }
+  // The least scroll that shows `item` (inside the menu: its header, an
+  // entry, its footer, or something in them).
+  function revealItem(item) {
+    if (_opened && item)
+      overlay.revealSpan(item.mapToItem(overlay.content, 0, 0).y, item.height)
   }
 
   // From the keys: the current choice (the one checked entry of a set),
@@ -196,6 +212,7 @@ QtObject {
     if (_reserveHolder)
       _reserveHolder.foamyMenuReserve = 0
     _reserveHolder = null
+    _popup = null
     _grow = false
     _reserved = 0
     var restore = _restoreFocus
@@ -371,6 +388,9 @@ QtObject {
     readonly property real headerHeight: root.header ? root.header.implicitHeight : 0
     readonly property real footerHeight: root.footer ? root.footer.implicitHeight : 0
     readonly property bool framed: root.header !== null || root.footer !== null
+    // A popover hanging from an item in this one finds the popup here.
+    readonly property var foamyPopupOwner: root._popup
+    readonly property bool foamyPopupOpen: !root._popup || root._popup.foamyPopupOpen
     readonly property real naturalHeight: headerHeight + footerHeight + list.implicitHeight + FoamyStyle.menuPadding * 2 + 2
     property real menuX: 0
     property real menuW: 0
@@ -432,23 +452,29 @@ QtObject {
       // Whole when it fits the room at all, else as much as fits, the rest
       // scrolling.
       if (root.keepWhole && menuHeight < h) {
-        menuHeight = Math.min(h, bottom - top)
+        menuHeight = Math.max(0, Math.min(h, bottom - top))
         menuY = bottom - menuHeight
       }
     }
     // Keyboard moves keep the highlighted entry in view: the least scroll
     // that shows it, at once (Enter must never pick a hidden entry). The
     // wheel and hover don't call it, so they scroll and highlight freely.
+    readonly property Item content: scroller.contentItem
+    function scrollTop() {
+      scroller.cancelFlick()
+      scroller.contentY = 0
+    }
     function reveal() {
       if (!root._opened || root._index < 0)
         return
       // A new level's rows are laid out on the next polish; place them now.
       list.forceLayout()
       var row = rows.itemAt(root._index)
-      if (!row)
-        return
-      var top = list.y + row.y
-      var bottom = top + row.height
+      if (row)
+        revealSpan(list.y + row.y, row.height)
+    }
+    function revealSpan(top, height) {
+      var bottom = top + height
       var y = scroller.contentY
       if (top < y)
         y = top
@@ -613,6 +639,8 @@ QtObject {
         // edge: a menu taller than its room (a short screen) still reaches
         // all of it.
         anchors.margins: overlay.framed ? FoamyStyle.borderWidth : FoamyStyle.menuPadding + FoamyStyle.borderWidth
+        // Scrolled, the content stays inside the panel's border.
+        clip: overlay.framed
         contentWidth: width
         contentHeight: overlay.framed ? footerHolder.y + footerHolder.height : list.implicitHeight
         boundsBehavior: Flickable.StopAtBounds

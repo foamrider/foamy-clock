@@ -1,5 +1,5 @@
 pragma ComponentBehavior: Bound
-// foamy-kit 0.20.0 4fd5a609ee48adf4e35f227d243f666c17d627e78d5c593bf70383aab5232f5a — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 1d037d9899e880ca9077f5de8025db3a17fb647619dfb163e21ed22bae84df3a — do not edit; change foamy-kit and run sync
 import QtQuick
 import QtQuick.Shapes
 import qs.Commons as Commons
@@ -149,6 +149,22 @@ FocusScope {
   }
   function cursorToToday() {
     putCursor(todayKey)
+  }
+  // The day cell under the cursor (null without one, or before it is built).
+  function cursorCell() {
+    var found = null
+    var walk = function (item) {
+      for (let i = 0; i < item.children.length && !found; i++) {
+        const child = item.children[i]
+        if (child.objectName === "foamyCalendarDay" && child.modelData.key === _cursorKey)
+          found = child
+        else
+          walk(child)
+      }
+    }
+    if (_cursorKey !== "")
+      walk(root)
+    return found
   }
   // dayActivated(cursor); false when there is no cursor.
   function activateCursor() {
