@@ -1,5 +1,5 @@
 pragma ComponentBehavior: Bound
-// foamy-kit 0.20.0 c06180172b88ab0daf7b245f85b65b41bc70cdb9981c532327caf7367e7062dc — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 94b50b59418233c04eb75cc96f9edfc7df60323334fefb91c22a34bcded33d96 — do not edit; change foamy-kit and run sync
 import QtQuick
 import qs.Commons as Commons
 
@@ -460,9 +460,9 @@ QtObject {
     // that shows it, at once (Enter must never pick a hidden entry). The
     // wheel and hover don't call it, so they scroll and highlight freely.
     readonly property Item content: scroller.contentItem
+    // Both stop a wheel glide too: it would write over the new place.
     function scrollTop() {
-      scroller.cancelFlick()
-      scroller.contentY = 0
+      menuWheel.scrollTo(0, false)
     }
     function reveal() {
       if (!root._opened || root._index < 0)
@@ -475,12 +475,13 @@ QtObject {
     }
     function revealSpan(top, height) {
       var bottom = top + height
-      var y = scroller.contentY
+      var gliding = !isNaN(menuWheel.destination)
+      var y = gliding ? menuWheel.destination : scroller.contentY
       if (top < y)
         y = top
       else if (bottom > y + scroller.height)
         y = bottom - scroller.height
-      if (Math.abs(menuWheel.clamp(y) - scroller.contentY) > 0.5)
+      if (gliding || Math.abs(menuWheel.clamp(y) - scroller.contentY) > 0.5)
         menuWheel.scrollTo(y, false)
     }
     onWidthChanged: place()

@@ -2,7 +2,7 @@
 # Hashes are of each file's body (the file without its stamp line);
 # notices, REVIEW.md and kit/i18n-texts.json are hashed whole. tests/kit-check.sh verifies them.
 version 0.20.0
-source 1cd321a99af6522d9b0d1b4a04df1df971e56d7d
+source 0050bb32179213c7315fecd50c07e0bd60fd3f63
 components FoamyAction,FoamyBusyIcon,FoamyCalendar,FoamyClickAway,FoamyClipboard,FoamyCursor,FoamyDropdown,FoamyHeader,FoamyHeroBand,FoamyI18n,FoamyIcon,FoamyInfoNote,FoamyIpc,FoamyMenu,FoamyMotion,FoamyNumberField,FoamyPalette,FoamyPanelFooter,FoamyPopup,FoamyPrefs,FoamySettings,FoamyShadow,FoamyShared,FoamyStyle,FoamyText,FoamyTitleAction,FoamyWallClock,FoamyWheelScroll,SafeTextField
 5079c3e4ecd2ca5399dff48f64327729d8e84916a4c73fbcb9e0491b16014990  .github/workflows/checks.yml
 71d020e4a9efe1be82f4673bb72a088954be3b9ead92b56f3d24bff4df66f37d  .oxlintrc.json
@@ -28,7 +28,7 @@ a541e98f164e6c2e83b493341e50b128ba539dc4f32cf2253fb688731a513c3c  kit/FoamyI18nT
 04c7e30a4501692cfa778a7999d12f42e81c03047cf06a1a8c69a966f74b915a  kit/FoamyIpcPreference.qml
 72e0502f9cd35ca638b6af1c5e3e5411738a161cff2ed18f5751e11e9365f48c  kit/FoamyIpcResolver.js
 32aa0fb8fd9f8d3184da86ba58314f4972cbe61c43237a2c560bb05097571e01  kit/FoamyMember.qml
-c06180172b88ab0daf7b245f85b65b41bc70cdb9981c532327caf7367e7062dc  kit/FoamyMenu.qml
+94b50b59418233c04eb75cc96f9edfc7df60323334fefb91c22a34bcded33d96  kit/FoamyMenu.qml
 b71e504a176aaa67c62176b8b78b8d0800d878c70226f749e28e8fbd2d0154ae  kit/FoamyMenuItem.qml
 ac985fdddb1be105d4ca5590c31fb7972e55cf5b05a792ef618a80afda25980f  kit/FoamyMotion.qml
 6f1b595f3288fb909ff6dd7e348bd3723c03b6b49deb31a03b6d6caf235b5264  kit/FoamyNumberField.qml
