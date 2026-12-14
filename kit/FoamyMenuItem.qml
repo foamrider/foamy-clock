@@ -1,4 +1,4 @@
-// foamy-kit 0.18.1 3761a1732fc11bad464a0babf455a205aae1f6dc337d88c80f1d58d571ab3e79 — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 b71e504a176aaa67c62176b8b78b8d0800d878c70226f749e28e8fbd2d0154ae — do not edit; change foamy-kit and run sync
 import QtQuick
 
 // One entry of a FoamyMenu (and of FoamyHeader/FoamyHeroBand `menuItems`).
@@ -18,10 +18,13 @@ import QtQuick
 // current choice of a set (one entry), where a menu opened from the keys
 // starts (FoamyMenu.open(true)). A multi-select menu (labels) with exactly
 // one checked entry starts on it too, so there Enter unchecks it.
+// `detail` is a short secondary text at the row's trailing end (the
+// weekday a date pick lands on).
 QtObject {
   id: root
 
   property string text: ""
+  property string detail: ""
   property string iconName: ""
   property color iconColor: "transparent"   // transparent = the menu's text colour
   property bool enabled: true
