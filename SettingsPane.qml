@@ -3,6 +3,7 @@ import QtQuick
 import "kit"
 import "kit/FoamyPrefs.js" as Prefs
 import "Model.js" as Model
+import "kit/FoamyCalendar.js" as Calendar
 import "Preferences.js" as Schema
 
 // The clock's settings, on the shared foamy settings page. Every change
@@ -38,7 +39,7 @@ FoamySettingsPage {
     var formats = Model.clockFormatRing(Schema.field(key).defaultValue, "", Model.clockFormats(vertical))
     var example = new Date(2030, 8, 25, 14, 35, 42)
     return formats.map(function (format) {
-      var preview = root.dateLocale.toString(example, format.replace(/ww/g, Model.isoWeekLiteral(2030, 8, 25)))
+      var preview = root.dateLocale.toString(example, format.replace(/ww/g, Model.isoWeekLiteral(Calendar.isoWeek(2030, 8, 25))))
       return {
         value: format,
         label: preview.replace(/\n/g, " · ")

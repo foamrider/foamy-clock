@@ -261,10 +261,14 @@ ShellRoot {
   function find(item, test) {
     return findAll(item, test)[0] || null
   }
+  // A popup body's month (the kit's FoamyCalendarGrid).
+  function calendar(view) {
+    return find(view, it => it.weekColumnWidth !== undefined && it.dayActivated !== undefined)
+  }
   // The texts of the day cells' tooltips. A ToolTip is a popup, not a child
   // item, so it is found in its cell's data.
   function dayToolTipTexts(view) {
-    return findAll(view, it => it.dotCount !== undefined && it.modelData !== undefined).map(function (cell) {
+    return findAll(view, it => it.dotCount !== undefined && it.day !== undefined).map(function (cell) {
       var tip = Array.prototype.filter.call(cell.data, d => d.delay !== undefined && typeof d.text === "string")[0]
       return tip ? tip.text : null
     })
@@ -513,7 +517,7 @@ ShellRoot {
     var weekHeader = find(view, it => it.radius !== undefined && it !== weekBg && find(it, c => c.text === Kit.FoamyI18n.t("Week")) !== null)
     check(weekBg !== null && weekHeader !== null, "week column background and header exist")
     if (weekBg && weekHeader) {
-      check(Math.abs(weekBg.x - (weekBg.parent.width - view.weekColumnWidth)) < 1, "RTL mirrors week column background to the right: " + weekBg.x)
+      check(Math.abs(weekBg.x - (weekBg.parent.width - calendar(view).weekColumnWidth)) < 1, "RTL mirrors week column background to the right: " + weekBg.x)
       check(Math.abs(weekBg.x - weekHeader.x) < 1, "RTL aligns week column background with Week header: " + weekBg.x + " vs " + weekHeader.x)
     }
     view.LayoutMirroring.enabled = false
@@ -521,13 +525,13 @@ ShellRoot {
 
     // Keyboard day cursor gets the 1 px accent border; pointer hover clears
     // byKeys; a real pointer move inside a cell reclaims the cursor after keys.
-    var plainCells = findAll(view, it => it.dotCount !== undefined && it.modelData !== undefined && it.modelData.inMonth && !it.modelData.today && !it.selected)
+    var plainCells = findAll(view, it => it.objectName === "foamyCalendarDay" && it.modelData.inMonth && !it.modelData.today && !it.selected)
     check(plainCells.length >= 3, "at least three non-today non-selected day cells")
     var cellA = plainCells[0]
     var cellB = plainCells[2]
-    view.hoverDay(cellA.modelData.key)
+    calendar(view).hoverDay(cellA.modelData.key)
     view.moveRequested(1, 0)
-    var keyCell = find(view, it => it.dotCount !== undefined && it.modelData.key === view.cursorKey)
+    var keyCell = find(view, it => it.objectName === "foamyCalendarDay" && it.modelData.key === view.cursorKey)
     eq(view.cursorByKeys, true, "arrow sets cursorByKeys")
     check(keyCell !== null && keyCell.border.width === Kit.FoamyStyle.borderWidth, "keys cursor draws 1 px accent border on day cell")
     var entered = false
@@ -888,7 +892,7 @@ ShellRoot {
     step(function () {
       return widget(0).opened && service.demanded && !service.agendaLoading
     }, "IPC open shows the leader's popup for the open resync", function () {
-      service.moveMonth(2)
+      calendar(panel(0).popup.bodyItem).stepMonth(2)
       step(function () {
         // A month change queues its disk read, visible refresh and prefetches.
         // Count resync's processes only after that independent work has settled.

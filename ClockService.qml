@@ -3,7 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "kit"
-import "Model.js" as Model
+import "kit/FoamyCalendar.js" as Calendar
 
 // The calendar state and the Evolution agenda engine, once per shell.
 //
@@ -63,9 +63,9 @@ QtObject {
   // ---- Today and the shown month. FoamyWallClock keeps this honest across
   //      midnight while a popup is open; open() resets it to the real today.
   property date today: new Date()
-  readonly property string todayKey: Model.keyForDate(today)
+  readonly property string todayKey: Calendar.keyForDate(today)
   property date selectedDate: new Date(today.getFullYear(), today.getMonth(), today.getDate())
-  readonly property string selectedDateKey: Model.keyForDate(selectedDate)
+  readonly property string selectedDateKey: Calendar.keyForDate(selectedDate)
   readonly property bool selectedDateIsToday: selectedDateKey === todayKey
   property date now: new Date()
   property string timeZoneName: ""
@@ -76,8 +76,7 @@ QtObject {
   property int viewMonth: today.getMonth()
   readonly property date viewDate: new Date(viewYear, viewMonth, 1)
   readonly property bool viewingCurrentMonth: viewYear === today.getFullYear() && viewMonth === today.getMonth()
-  readonly property var weekdays: Model.weekdayOrder(weekStart)
-  readonly property var weeks: Model.monthGrid(viewYear, viewMonth, weekStart, todayKey)
+  readonly property var weeks: Calendar.monthGrid(viewYear, viewMonth, weekStart, todayKey)
 
   // ---- Agenda. The selected Evolution Data Server calendars are the same
   //      source set GNOME Calendar presents. A private on-disk cache is
@@ -112,8 +111,8 @@ QtObject {
   readonly property bool agendaRefreshing: agendaProcess.running && !agendaPrefetch
   readonly property date agendaRangeStartDate: new Date(weeks[0].days[0].year, weeks[0].days[0].month, weeks[0].days[0].day)
   readonly property date agendaRangeEndDate: new Date(agendaRangeStartDate.getFullYear(), agendaRangeStartDate.getMonth(), agendaRangeStartDate.getDate() + 42)
-  readonly property string agendaRangeStartKey: Model.keyForDate(agendaRangeStartDate)
-  readonly property string agendaRangeEndKey: Model.keyForDate(agendaRangeEndDate)
+  readonly property string agendaRangeStartKey: Calendar.keyForDate(agendaRangeStartDate)
+  readonly property string agendaRangeEndKey: Calendar.keyForDate(agendaRangeEndDate)
   readonly property string agendaRangeKey: agendaRangeStartKey + ":" + agendaRangeEndKey
   readonly property string prefetchHorizonKey: today.getFullYear() + ":" + today.getMonth() + ":" + weekStart
 
@@ -273,11 +272,11 @@ QtObject {
     var ranges = []
     var ahead = Math.max(0, Math.min(6, Math.floor(Number(root.monthsAhead) || 0)))
     for (var offset = 0; offset <= ahead; offset++) {
-      var month = Model.stepMonth(base.getFullYear(), base.getMonth(), offset)
-      var first = Model.monthGrid(month.year, month.month, root.weekStart, "")[0].days[0]
+      const month = Calendar.stepMonth(base.getFullYear(), base.getMonth(), offset)
+      const first = Calendar.monthGrid(month.year, month.month, root.weekStart, "")[0].days[0]
       ranges.push({
         start: first.key,
-        end: Model.keyForDate(new Date(first.year, first.month, first.day + 42))
+        end: Calendar.keyForDate(new Date(first.year, first.month, first.day + 42))
       })
     }
     return ranges
@@ -542,7 +541,7 @@ QtObject {
 
   function selectDate(year, month, day) {
     var nextDate = new Date(year, month, day)
-    var nextKey = Model.keyForDate(nextDate)
+    var nextKey = Calendar.keyForDate(nextDate)
     // The adjacent dates are cached too. Preserve their ready agenda when
     // selecting one also changes the visible month and starts a new preload.
     var cachedMonth = root.monthView
@@ -557,16 +556,6 @@ QtObject {
     if (cachedMonth)
       root.showDay(cachedMonth, nextKey)
     root.requestAgendaDate()
-  }
-
-  function moveMonth(delta) {
-    var next = Model.stepMonth(viewYear, viewMonth, delta)
-    root.viewYear = next.year
-    root.viewMonth = next.month
-  }
-
-  function moveYear(delta) {
-    moveMonth(delta * 12)
   }
 
   // Resolve the system's IANA zone when opened or refreshed, including
@@ -631,7 +620,7 @@ QtObject {
       if (!root.hasMembers || !root.demanded)
         return
       root.now = date
-      if (Model.keyForDate(date) === String(root.todayKey))
+      if (Calendar.keyForDate(date) === String(root.todayKey))
         return
       var followToday = root.viewingCurrentMonth && root.selectedDateIsToday
       root.today = date
