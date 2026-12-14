@@ -3,6 +3,7 @@ import qs.Commons
 import qs.Ui
 import "kit"
 import "Model.js" as Model
+import "kit/FoamyCalendar.js" as Calendar
 import "Preferences.js" as Schema
 
 // Date/time label for the bar, and the host for the calendar popup.
@@ -96,7 +97,7 @@ BarWidget {
   }
 
   function formatted(date) {
-    return displayLocale.toString(date, activeFormat.replace(/ww/g, Model.isoWeekLiteral(date.getFullYear(), date.getMonth(), date.getDate())))
+    return displayLocale.toString(date, activeFormat.replace(/ww/g, Model.isoWeekLiteral(Calendar.isoWeek(date.getFullYear(), date.getMonth(), date.getDate()))))
   }
 
   // ---- Calendar popup. Shape contract for shell.summon/hide/toggle

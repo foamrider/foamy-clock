@@ -8,6 +8,7 @@ import qs.Ui
 import "kit"
 import "kit/FoamyPrefs.js" as Prefs
 import "Model.js" as Model
+import "kit/FoamyCalendar.js" as Calendar
 import "Preferences.js" as Schema
 
 // The calendar popup body (built on first open): clock hero, month grid,
@@ -66,89 +67,31 @@ PanelKeyCatcher {
   readonly property string heroDateText: displayLocale.toString(service.today, datePattern("dddd, MMMM d"))
   // Band meta: week · year, then the zone when shown.
   readonly property string heroMetaText: {
-    var week = FoamyI18n.t("Week %1 · %2", [Model.isoWeek(service.today.getFullYear(), service.today.getMonth(), service.today.getDate()), service.today.getFullYear()])
+    var week = FoamyI18n.t("Week %1 · %2", [Calendar.isoWeek(service.today.getFullYear(), service.today.getMonth(), service.today.getDate()), service.today.getFullYear()])
     var zone = root.preference("showTimeZone") ? (service.timeZoneName || Qt.formatDateTime(service.now, "t")) : ""
     return zone !== "" ? week + " · " + zone : week
   }
   readonly property string agendaDateLabel: service.selectedDateIsToday ? FoamyI18n.t("Today") : displayLocale.toString(service.selectedDate, catalogDates ? FoamyI18n.t("ddd, MMM d") : Model.abbreviatedDate(Model.dateWithoutYear(displayLocale.dateFormat(Locale.LongFormat))))
-  readonly property string monthTitle: FoamyI18n.t("{month} {year}", {
-    month: displayLocale.standaloneMonthName(service.viewMonth, Locale.LongFormat),
-    year: FoamyI18n.number(service.viewYear)
-  })
   readonly property string nextWeekStartLabel: displayLocale.dayName(Model.toggledWeekStart(service.weekStart), Locale.LongFormat)
 
-  readonly property color weekColumnColor: Qt.tint(Commons.Color.popups.background, Qt.alpha(FoamyPalette.text, 0.035))
-  readonly property real cellWidth: Math.max(1, (body.width - weekColumnWidth - gutterWidth - cellSpacing * 6) / 7)
   // Leave room for the agenda on short displays without scrolling the calendar.
   readonly property bool compactHeight: availableHeight > 0 && availableHeight < Style.space(760)
   readonly property bool veryShortHeight: availableHeight > 0 && availableHeight < Style.space(600)
   readonly property int cellHeight: Style.space(veryShortHeight ? 24 : compactHeight ? 28 : 38)
-  readonly property int cellSpacing: FoamyStyle.gapTiny
-  // The week column keeps its labels clear of its rounded edge: the widest
-  // of "Week" and a two-digit week number, plus inner padding on both sides.
-  readonly property int weekColumnPadding: FoamyStyle.gap
-  readonly property int weekColumnWidth: Math.max(Style.space(32), Math.ceil(Math.max(weekLabelMetrics.advanceWidth, weekNumberMetrics.advanceWidth)) + weekColumnPadding * 2)
-  TextMetrics {
-    id: weekLabelMetrics
-    font.family: FoamyStyle.fontFamily
-    font.pixelSize: FoamyStyle.font.bodySmall
-    text: FoamyI18n.t("Week")
-  }
-  TextMetrics {
-    id: weekNumberMetrics
-    font.family: FoamyStyle.fontFamily
-    font.pixelSize: FoamyStyle.font.bodySmall
-    text: FoamyI18n.number(52)
-  }
-  readonly property int gutterWidth: Style.space(5)
 
-  // ---- The day cursor (keyboard and pointer), separate from the selection.
+  // The day cursor (keys and pointer) is the grid's, separate from the
+  // selection.
   FoamyCursor {
-    id: cursor
+    id: keys
   }
-  property string cursorKey: ""
-  readonly property alias cursorByKeys: cursor.byKeys
+  readonly property alias cursorKey: calendarHeader.cursorKey
+  readonly property alias cursorByKeys: calendarHeader.cursorByKeys
   function clearCursor() {
-    cursorKey = ""
-    cursor.reset()
-  }
-  function hoverDay(key) {
-    cursorKey = key
-    cursor.byKeys = false
-  }
-  function visibleInGrid(key) {
-    return service.weeks.some(w => w.days.some(d => d.key === key))
-  }
-  function moveCursor(days) {
-    cursor.byKeys = true
-    // Start from the cursor, else the selected day, as long as it is on the
-    // shown grid. After browsing months (keys, chevrons, wheel) neither may
-    // be: the first press then lands on the shown month (today if it is in
-    // it, else its first day) instead of jumping back to the old month.
-    var base = cursorKey !== "" && visibleInGrid(cursorKey) ? cursorKey : visibleInGrid(service.selectedDateKey) ? service.selectedDateKey : ""
-    if (base === "") {
-      cursorKey = service.viewingCurrentMonth ? service.todayKey : Model.dateKey(service.viewYear, service.viewMonth, 1)
-      return
-    }
-    var parts = base.split("-").map(Number)
-    var next = new Date(parts[0], parts[1] - 1, parts[2] + days)
-    cursorKey = Model.keyForDate(next)
-    if (next.getFullYear() !== service.viewYear || next.getMonth() !== service.viewMonth) {
-      // Keep the cursor's day on screen: the grid shows its own month.
-      let visible = service.weeks.some(w => w.days.some(d => d.key === cursorKey && d.inMonth))
-      if (!visible) {
-        service.viewYear = next.getFullYear()
-        service.viewMonth = next.getMonth()
-      }
-    }
+    calendarHeader.clearCursor()
   }
   function activateCursor() {
-    if (cursorKey === "") {
+    if (!calendarHeader.activateCursor())
       service.goToToday()
-      return
-    }
-    var parts = cursorKey.split("-").map(Number)
-    service.selectDate(parts[0], parts[1] - 1, parts[2])
   }
   onOpenedChanged: if (!opened)
     clearCursor()
@@ -220,7 +163,7 @@ PanelKeyCatcher {
   blocked: editingSettings
 
   onMoveRequested: function (dx, dy) {
-    root.moveCursor(dx !== 0 ? dx : dy * 7)
+    calendarHeader.moveCursor(dx !== 0 ? dx : dy * 7)
   }
   onActivateRequested: root.activateCursor()
   onCloseRequested: root.closeRequestedByView()
@@ -228,16 +171,16 @@ PanelKeyCatcher {
     root.switchPanelRequested(direction)
   }
   onTextKey: function (t, modifiers) {
-    if (!cursor.plain(modifiers))
+    if (!keys.plain(modifiers))
       return
     if (t === "[")
-      service.moveMonth(-1)
+      calendarHeader.stepMonth(-1)
     else if (t === "]")
-      service.moveMonth(1)
+      calendarHeader.stepMonth(1)
     else if (t === "{")
-      service.moveYear(-1)
+      calendarHeader.stepMonth(-12)
     else if (t === "}")
-      service.moveYear(1)
+      calendarHeader.stepMonth(12)
     else if (t === "t" || t === "T") {
       root.clearCursor()
       service.goToToday()
@@ -268,6 +211,44 @@ PanelKeyCatcher {
   // A wheel notch scrolls the agenda a normal amount (high-resolution wheels too).
   FoamyWheelScroll {
     target: agendaScroll
+  }
+
+  // A day's event dots (one per calendar, at most five, packed closer as
+  // they grow) and why to select it.
+  Component {
+    id: dayDots
+    FoamyCalendarDayOverlay {
+      id: dayOverlay
+      readonly property var dots: day ? root.service.dotsForDate(day.key) : []
+      readonly property int dotCount: dots.length
+      Row {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Style.space(4)
+        height: Style.space(4)
+        spacing: dayOverlay.dotCount <= 2 ? Style.space(3) : dayOverlay.dotCount === 3 ? Style.space(1) : dayOverlay.dotCount === 4 ? -Style.space(1) : -Style.space(2)
+        Repeater {
+          model: dayOverlay.dots
+          Rectangle {
+            id: dotMark
+            required property var modelData
+            width: Style.space(4)
+            height: width
+            radius: width / 2
+            color: dotMark.modelData.color || Commons.Color.accent
+          }
+        }
+      }
+      HoverHandler {
+        id: dotsHover
+      }
+      PanelToolTip {
+        readonly property bool incomplete: !!dayOverlay.day && root.service.dateIsIncomplete(dayOverlay.day.key)
+        visible: dotsHover.hovered && (dayOverlay.dotCount > 0 || incomplete)
+        text: !incomplete ? FoamyI18n.t("Select this date to see events") : FoamyI18n.t("Calendar overview may be incomplete")
+        fontFamily: FoamyStyle.fontFamily
+      }
+    }
   }
 
   component ClockLabel: Text {
@@ -378,222 +359,30 @@ PanelKeyCatcher {
         // create a feedback loop between the popup cap and list height.
         readonly property real fixedHeight: hero.height + heroBoundary.height + calendarHeader.implicitHeight + (service.agendaEnabled ? agendaHeading.height + agendaBlock.spacing : 0) + footerBlock.implicitHeight + body.spacing * 2
 
-        Column {
+        FoamyCalendarGrid {
           id: calendarHeader
           width: parent.width
-          spacing: body.spacing
-
-          Item {
-            width: parent.width
-            height: FoamyStyle.actionSize
-            ClockLabel {
-              anchors.left: parent.left
-              anchors.right: monthActions.left
-              anchors.verticalCenter: parent.verticalCenter
-              horizontalAlignment: Text.AlignLeft
-              text: root.monthTitle
-              elide: Text.ElideRight
-            }
-            Row {
-              id: monthActions
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              spacing: FoamyStyle.gapSmall
-              FoamyAction {
-                iconName: "chevron-left"
-                foreground: FoamyPalette.secondaryText
-                tooltipText: FoamyI18n.t("Previous month")
-                onClicked: service.moveMonth(-1)
-                onHoveredChanged: if (hovered)
-                  root.clearCursor()
-              }
-              FoamyAction {
-                iconName: "chevron-right"
-                foreground: FoamyPalette.secondaryText
-                tooltipText: FoamyI18n.t("Next month")
-                onClicked: service.moveMonth(1)
-                onHoveredChanged: if (hovered)
-                  root.clearCursor()
-              }
-            }
+          headerGap: body.spacing
+          year: root.service.viewYear
+          month: root.service.viewMonth
+          weekStart: root.service.weekStart
+          todayKey: root.service.todayKey
+          selectedKey: root.service.selectedDateKey
+          locale: root.displayLocale
+          showWeekNumbers: true
+          weekHeaderTooltip: FoamyI18n.t("Start weeks on %1", root.nextWeekStartLabel)
+          cellHeight: root.cellHeight
+          dayTextOffset: -Style.space(2)
+          dayOverlay: dayDots
+          onMonthRequested: function (year, month) {
+            root.service.viewYear = year
+            root.service.viewMonth = month
           }
-
-          Item {
-            id: calendarPane
-            width: parent.width
-            height: gridColumn.implicitHeight
-            WheelHandler {
-              onWheel: function (event) {
-                if (event.angleDelta.y === 0)
-                  return
-                service.moveMonth(event.angleDelta.y > 0 ? -1 : 1)
-              }
-            }
-
-            // One continuous muted surface separates weeks without a rule.
-            // Anchored so LayoutMirroring flips it with the week column in RTL.
-            Rectangle {
-              objectName: "weekColumnBackground"
-              anchors.left: parent.left
-              width: root.weekColumnWidth
-              height: parent.height
-              radius: FoamyStyle.radius
-              color: root.weekColumnColor
-            }
-            Column {
-              id: gridColumn
-              width: parent.width
-              spacing: root.cellSpacing
-              Row {
-                height: Style.space(28)
-                Rectangle {
-                  width: root.weekColumnWidth
-                  height: parent.height
-                  radius: FoamyStyle.radius
-                  color: weekStartMouse.containsMouse ? FoamyPalette.hoverFill : "transparent"
-                  ClockLabel {
-                    anchors.centerIn: parent
-                    width: Math.min(implicitWidth, parent.width - root.weekColumnPadding * 2)
-                    elide: Text.ElideRight
-                    text: FoamyI18n.t("Week")
-                    color: FoamyPalette.mutedText
-                    font.pixelSize: FoamyStyle.font.bodySmall
-                  }
-                  MouseArea {
-                    id: weekStartMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onContainsMouseChanged: if (containsMouse)
-                      root.clearCursor()
-                    onClicked: root.weekStartToggleRequested()
-                    PanelToolTip {
-                      visible: weekStartMouse.containsMouse
-                      text: FoamyI18n.t("Start weeks on %1", root.nextWeekStartLabel)
-                      fontFamily: FoamyStyle.fontFamily
-                    }
-                  }
-                }
-                Item {
-                  width: root.gutterWidth
-                  height: 1
-                }
-                Row {
-                  spacing: root.cellSpacing
-                  Repeater {
-                    model: service.weekdays
-                    ClockLabel {
-                      required property int modelData
-                      width: root.cellWidth
-                      height: Style.space(28)
-                      horizontalAlignment: Text.AlignHCenter
-                      verticalAlignment: Text.AlignVCenter
-                      // Narrow locale labels keep all seven columns readable on small screens.
-                      text: root.displayLocale.dayName(modelData, Locale.NarrowFormat)
-                      color: FoamyPalette.secondaryText
-                      font.pixelSize: FoamyStyle.font.bodySmall
-                    }
-                  }
-                }
-              }
-              Repeater {
-                model: service.weeks
-                Row {
-                  id: weekRow
-                  required property var modelData
-                  ClockLabel {
-                    width: root.weekColumnWidth
-                    height: root.cellHeight
-                    leftPadding: root.weekColumnPadding
-                    rightPadding: root.weekColumnPadding
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    text: FoamyI18n.number(weekRow.modelData.week)
-                    color: FoamyPalette.mutedText
-                    font.pixelSize: FoamyStyle.font.bodySmall
-                  }
-                  Item {
-                    width: root.gutterWidth
-                    height: 1
-                  }
-                  Row {
-                    spacing: root.cellSpacing
-                    Repeater {
-                      model: weekRow.modelData.days
-                      Rectangle {
-                        id: dayCell
-                        required property var modelData
-                        readonly property var dots: service.dotsForDate(modelData.key)
-                        readonly property int dotCount: dots.length
-                        readonly property bool selected: modelData.key === service.selectedDateKey
-                        readonly property bool hasCursor: modelData.key === root.cursorKey
-                        width: root.cellWidth
-                        height: root.cellHeight
-                        radius: FoamyStyle.radius
-                        color: selected ? (hasCursor ? Qt.alpha(FoamyPalette.selectedFill, Math.min(1, FoamyPalette.selectedFill.a + FoamyPalette.hoverFill.a)) : FoamyPalette.selectedFill) : hasCursor ? FoamyPalette.hoverFill : "transparent"
-                        // Today, the selected day, and a day the keys moved the
-                        // cursor onto share the same 1 px accent outline.
-                        border.width: (hasCursor && root.cursorByKeys) || modelData.today || selected ? FoamyStyle.borderWidth : 0
-                        border.color: Commons.Color.accent
-                        Accessible.role: Accessible.Button
-                        Accessible.name: root.displayLocale.toString(new Date(modelData.year, modelData.month, modelData.day), Locale.LongFormat)
-
-                        ClockLabel {
-                          anchors.centerIn: parent
-                          anchors.verticalCenterOffset: -Style.space(2)
-                          text: FoamyI18n.number(dayCell.modelData.day)
-                          color: dayCell.modelData.inMonth ? FoamyPalette.text : FoamyPalette.mutedText
-                          font.pixelSize: FoamyStyle.font.body
-                        }
-                        Row {
-                          anchors.horizontalCenter: parent.horizontalCenter
-                          anchors.bottom: parent.bottom
-                          anchors.bottomMargin: Style.space(4)
-                          height: Style.space(4)
-                          // Preserve one dot per calendar and the compact five-dot limit.
-                          spacing: dayCell.dotCount <= 2 ? Style.space(3) : dayCell.dotCount === 3 ? Style.space(1) : dayCell.dotCount === 4 ? -Style.space(1) : -Style.space(2)
-                          Repeater {
-                            model: dayCell.dots
-                            Rectangle {
-                              id: dotMark
-                              required property var modelData
-                              width: Style.space(4)
-                              height: width
-                              radius: width / 2
-                              color: dotMark.modelData.color || Commons.Color.accent
-                            }
-                          }
-                        }
-                        HoverHandler {
-                          id: dayHover
-                          property point scenePoint
-                          cursorShape: Qt.PointingHandCursor
-                          onHoveredChanged: if (hovered) {
-                            scenePoint = point.scenePosition
-                            root.hoverDay(dayCell.modelData.key)
-                          }
-                          onPointChanged: {
-                            var at = point.scenePosition
-                            if (hovered && root.cursorByKeys && (at.x !== scenePoint.x || at.y !== scenePoint.y))
-                              root.hoverDay(dayCell.modelData.key)
-                            scenePoint = at
-                          }
-                        }
-                        TapHandler {
-                          onTapped: root.service.selectDate(dayCell.modelData.year, dayCell.modelData.month, dayCell.modelData.day)
-                        }
-                        PanelToolTip {
-                          visible: dayHover.hovered && (dayCell.dotCount > 0 || root.service.dateIsIncomplete(dayCell.modelData.key))
-                          text: !root.service.dateIsIncomplete(dayCell.modelData.key) ? FoamyI18n.t("Select this date to see events") : FoamyI18n.t("Calendar overview may be incomplete")
-                          fontFamily: FoamyStyle.fontFamily
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
+          onDayActivated: function (key) {
+            var day = Calendar.parseKey(key)
+            root.service.selectDate(day.year, day.month, day.day)
           }
+          onWeekHeaderClicked: root.weekStartToggleRequested()
         }
 
         Column {
