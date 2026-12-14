@@ -1,5 +1,5 @@
 pragma ComponentBehavior: Bound
-// foamy-kit 0.20.0 da95ce00e4a93c5982abf12025f7f11df3508d3b595f6a3871cbac7341526724 — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 4fd5a609ee48adf4e35f227d243f666c17d627e78d5c593bf70383aab5232f5a — do not edit; change foamy-kit and run sync
 import QtQuick
 import QtQuick.Shapes
 import qs.Commons as Commons
@@ -103,6 +103,16 @@ FocusScope {
     _cursorKey = ""
     _byKeys = false
   }
+  // Where the pointer last was, in scene coordinates. After a key moved the
+  // cursor, a day takes it only from a pointer that moved: a month step
+  // rebuilds the days, and the one under a resting pointer reports hover.
+  property point _pointer: Qt.point(-1, -1)
+  function _pointerHover(key, at) {
+    var moved = Math.abs(at.x - _pointer.x) > 0.5 || Math.abs(at.y - _pointer.y) > 0.5
+    _pointer = at
+    if (moved || !_byKeys)
+      hoverDay(key)
+  }
   function hoverDay(key) {
     _cursorKey = key
     _byKeys = false
@@ -165,20 +175,26 @@ FocusScope {
   Accessible.role: Accessible.Table
   Accessible.name: title
 
-  onActiveFocusChanged: if (!activeFocus)
+  // The keys gone elsewhere (the field, a pick): their cursor goes too.
+  onActiveFocusChanged: if (!activeFocus && keyNavigation && _byKeys)
+    clearCursor()
+  else if (!activeFocus)
     _byKeys = false
 
   Keys.enabled: keyNavigation
   Keys.onPressed: function (event) {
     // Mirrored with the layout it sits in (RTL).
-    var forward = LayoutMirroring.enabled ? Qt.Key_Left : Qt.Key_Right
-    var backward = LayoutMirroring.enabled ? Qt.Key_Right : Qt.Key_Left
+    var mirroredKeys = LayoutMirroring.enabled
+    var forward = mirroredKeys ? Qt.Key_Left : Qt.Key_Right
+    var backward = mirroredKeys ? Qt.Key_Right : Qt.Key_Left
+    var forwardLetter = mirroredKeys ? Qt.Key_H : Qt.Key_L
+    var backwardLetter = mirroredKeys ? Qt.Key_L : Qt.Key_H
     if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
       return
     event.accepted = true
-    if (event.key === forward || event.key === Qt.Key_L)
+    if (event.key === forward || event.key === forwardLetter)
       moveCursor(1)
-    else if (event.key === backward || event.key === Qt.Key_H)
+    else if (event.key === backward || event.key === backwardLetter)
       moveCursor(-1)
     else if (event.key === Qt.Key_Down || event.key === Qt.Key_J) {
       if (exitAtBottom && weekLeaves(7))
@@ -387,23 +403,26 @@ FocusScope {
                   border.color: Commons.Color.accent
                   Accessible.role: Accessible.Button
                   Accessible.name: root.locale.toString(new Date(modelData.year, modelData.month, modelData.day), Locale.LongFormat)
-                  // A dashed outline: a date the selected one repeats on.
-                  Shape {
-                    objectName: "foamyCalendarRing"
+                  // A dashed outline: a date the selected one repeats on
+                  // (built only for those).
+                  Loader {
                     anchors.fill: parent
-                    visible: !dayCell.selected && !dayCell.modelData.today && Object.prototype.hasOwnProperty.call(root.ringedKeys, dayCell.modelData.key)
-                    ShapePath {
-                      strokeColor: FoamyPalette.secondaryText
-                      strokeWidth: FoamyStyle.borderWidth
-                      strokeStyle: ShapePath.DashLine
-                      dashPattern: [2, 2]
-                      fillColor: "transparent"
-                      PathRectangle {
-                        x: FoamyStyle.borderWidth / 2
-                        y: FoamyStyle.borderWidth / 2
-                        width: dayCell.width - FoamyStyle.borderWidth
-                        height: dayCell.height - FoamyStyle.borderWidth
-                        radius: FoamyStyle.radius
+                    active: !dayCell.selected && !dayCell.modelData.today && Object.prototype.hasOwnProperty.call(root.ringedKeys, dayCell.modelData.key)
+                    sourceComponent: Shape {
+                      objectName: "foamyCalendarRing"
+                      ShapePath {
+                        strokeColor: FoamyPalette.secondaryText
+                        strokeWidth: FoamyStyle.borderWidth
+                        strokeStyle: ShapePath.DashLine
+                        dashPattern: [2, 2]
+                        fillColor: "transparent"
+                        PathRectangle {
+                          x: FoamyStyle.borderWidth / 2
+                          y: FoamyStyle.borderWidth / 2
+                          width: dayCell.width - FoamyStyle.borderWidth
+                          height: dayCell.height - FoamyStyle.borderWidth
+                          radius: FoamyStyle.radius
+                        }
                       }
                     }
                   }
@@ -426,20 +445,11 @@ FocusScope {
                   }
                   HoverHandler {
                     id: dayHover
-                    property point scenePoint
                     cursorShape: Qt.PointingHandCursor
-                    // After a key moved the cursor, a day only takes it
-                    // back when the pointer itself moves.
-                    onHoveredChanged: if (hovered) {
-                      scenePoint = point.scenePosition
-                      root.hoverDay(dayCell.modelData.key)
-                    }
-                    onPointChanged: {
-                      var at = point.scenePosition
-                      if (hovered && root._byKeys && (at.x !== scenePoint.x || at.y !== scenePoint.y))
-                        root.hoverDay(dayCell.modelData.key)
-                      scenePoint = at
-                    }
+                    onHoveredChanged: if (hovered)
+                      root._pointerHover(dayCell.modelData.key, point.scenePosition)
+                    onPointChanged: if (hovered)
+                      root._pointerHover(dayCell.modelData.key, point.scenePosition)
                   }
                   TapHandler {
                     onTapped: root.dayActivated(dayCell.modelData.key)

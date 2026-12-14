@@ -1,4 +1,4 @@
-// foamy-kit 0.20.0 866891c6e36c9abdc83286f89a5e10f08630346a4403a6c197bd7b02954fb4dd — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 14e254669e55cc3c3b595b794c491e4a512a7ed24e0c0b38aa3c5ddd9c6b37ad — do not edit; change foamy-kit and run sync
 import QtQuick
 import qs.Commons as Commons
 import qs.Ui
@@ -116,6 +116,20 @@ KeyboardPanel {
   Loader {
     id: bodyLoader
     property real foamyMenuReserve: 0
+    // A popover in the popup's window (FoamyMenu.beyondCard) closes with the
+    // popup, not when the card has faded, and keeps off the bar's strip:
+    // its insets from the window's edges.
+    readonly property bool foamyPopupOpen: root.open
+    readonly property var foamyPopoverInsets: {
+      const strip = (Number(root.barThickness) || 0) + (Number(root.gap) || 0)
+      const side = root.barPos || "top"
+      return {
+        top: side === "top" ? strip : 0,
+        bottom: side === "bottom" ? strip : 0,
+        left: side === "left" ? strip : 0,
+        right: side === "right" ? strip : 0
+      }
+    }
     // Where a click-away gives the keys back (FoamyClickAway).
     readonly property Item foamyKeyHome: root.focusTarget === bodyLoader ? root.bodyItem : root.focusTarget
     anchors.fill: parent

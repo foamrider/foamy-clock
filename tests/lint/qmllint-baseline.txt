@@ -30,34 +30,24 @@ ClockService.qml: block-scope-var-declaration: var declaration in block scope is
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var day = month.dates[key]
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var dots = []
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var event = month.events[index]
-ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var first = Model.monthGrid(month.year, month.month, root.weekStart, "")[0].days[0]
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var id = String(event.id).split(":")[0]
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var key = range.start + ":" + range.end
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var key = range.start + ":" + range.end
-ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var month = Model.stepMonth(base.getFullYear(), base.getMonth(), offset)
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var month = root.pendingMonth
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var payload = JSON.parse(String(raw || ""))
 ClockService.qml: block-scope-var-declaration: var declaration in block scope is hoisted to function scope | var seen = new Set()
 ClockService.qml: import: Type ClockService not declared as singleton in qmldir but using pragma Singleton
-ClockView.qml: missing-property: Member "background" not found on type "QObject" | readonly property color weekColumnColor: Qt.tint(Commons.Color.popups.background, Qt.alpha(FoamyPalette.text, 0.035))
 ClockView.qml: unqualified: Unqualified access | Accessible.role: service.agendaState === "error" ? Accessible.AlertMessage : Accessible.StaticText
 ClockView.qml: unqualified: Unqualified access | color: service.agendaState === "error" ? FoamyPalette.onSurface(FoamyPalette.error) : FoamyPalette.mutedText
 ClockView.qml: unqualified: Unqualified access | enabled: !service.viewingCurrentMonth || !service.selectedDateIsToday
 ClockView.qml: unqualified: Unqualified access | enabled: !service.viewingCurrentMonth || !service.selectedDateIsToday
 ClockView.qml: unqualified: Unqualified access | model: service.agendaEvents
-ClockView.qml: unqualified: Unqualified access | model: service.weekdays
-ClockView.qml: unqualified: Unqualified access | model: service.weeks
-ClockView.qml: unqualified: Unqualified access | onClicked: service.moveMonth(-1)
-ClockView.qml: unqualified: Unqualified access | onClicked: service.moveMonth(1)
 ClockView.qml: unqualified: Unqualified access | onRefreshClicked: service.refreshAgenda(true)
-ClockView.qml: unqualified: Unqualified access | readonly property bool selected: modelData.key === service.selectedDateKey
 ClockView.qml: unqualified: Unqualified access | readonly property real fixedHeight: hero.height + heroBoundary.height + calendarHeader.implicitHeight + (service.agendaEnabled ? agendaHeading.height + agendaBl
-ClockView.qml: unqualified: Unqualified access | readonly property var dots: service.dotsForDate(modelData.key)
 ClockView.qml: unqualified: Unqualified access | refreshEnabled: !service.agendaLoading
 ClockView.qml: unqualified: Unqualified access | refreshTooltip: service.agendaLoading ? FoamyI18n.t("Refreshing calendars") : FoamyI18n.t("Refresh calendars")
 ClockView.qml: unqualified: Unqualified access | refreshing: root.opened && !root.editingSettings && service.agendaLoading
 ClockView.qml: unqualified: Unqualified access | service.goToToday()
-ClockView.qml: unqualified: Unqualified access | service.moveMonth(event.angleDelta.y > 0 ? -1 : 1)
 ClockView.qml: unqualified: Unqualified access | showRefresh: service.agendaEnabled
 ClockView.qml: unqualified: Unqualified access | status: root.launchError || (service.agendaEnabled ? root.updatedAgoText() : "")
 ClockView.qml: unqualified: Unqualified access | statusClickable: service.agendaState === "partial"
