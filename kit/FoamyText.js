@@ -1,5 +1,5 @@
 .pragma library
-// foamy-kit 0.18.1 fd98aff70d15aba2958c2b382eae54f006a53d4c876e2de9389bd4e341c5265d — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 484e0d067bbb443deaa60794e899d714588323f401e5ac65f443f2a7c5dcccda — do not edit; change foamy-kit and run sync
 
 // Size bounds for text a plugin hands to a sink that has none of its own.
 //
@@ -142,7 +142,7 @@ function dropLast(line) {
 }
 
 // Every combining mark (Unicode 16, general category M) outside the blocks
-// that continuesCluster names, as pairs of first and last code point: the
+// listed in clusterMarks, as pairs of first and last code point: the
 // points, vowel signs and viramas of the Cyrillic, Hebrew, Arabic, Indic,
 // Southeast Asian, Tibetan and other scripts, the kana voiced sound marks,
 // and the marks past U+FFFF. Qt's JavaScript has no Unicode property
@@ -204,16 +204,28 @@ var scriptMarks = [
   0x1e944, 0x1e94a
 ]
 
-function isScriptMark(code) {
-  if (code < scriptMarks[0] || code > scriptMarks[scriptMarks.length - 1]) return false
-  for (var i = 0; i < scriptMarks.length; i += 2) {
-    if (code <= scriptMarks[i + 1]) return code >= scriptMarks[i]
+// Inclusive, sorted pairs outside scriptMarks that also continue a cluster.
+var clusterMarks = [
+  0x0300, 0x036f, 0x0e33, 0x0e33, 0x0eb3, 0x0eb3, 0x1160, 0x11ff,
+  0x1ab0, 0x1aff, 0x1dc0, 0x1dff, 0x200c, 0x200d, 0x20d0, 0x20ff,
+  0xd7b0, 0xd7ff, 0xfe00, 0xfe0f, 0xfe20, 0xfe2f, 0xff9e, 0xff9f,
+  0x1f3fb, 0x1f3ff, 0xe0020, 0xe007f, 0xe0100, 0xe01ef
+]
+
+function inRanges(code, ranges) {
+  if (code < ranges[0] || code > ranges[ranges.length - 1]) return false
+  var lo = 0, hi = ranges.length / 2
+  while (lo < hi) {
+    var mid = Math.floor((lo + hi) / 2)
+    if (code < ranges[mid * 2]) hi = mid
+    else if (code > ranges[mid * 2 + 1]) lo = mid + 1
+    else return true
   }
   return false
 }
 
 // Characters that continue the one before them: combining marks (the table
-// above and the blocks below), the vowel and final jamo of a Hangul syllable
+// above), the vowel and final jamo of a Hangul syllable
 // written in jamo, the Thai and Lao vowel sign AM and the halfwidth kana
 // voiced sound marks (letters by category, but part of the syllable before
 // them), joiners, variation selectors, emoji skin tones and tag sequences. A
@@ -221,15 +233,7 @@ function isScriptMark(code) {
 // its modifier. Unicode's other grapheme cluster rules (a conjunct across a
 // virama, a prepended sign) are not followed here.
 function continuesCluster(code) {
-  return isScriptMark(code)
-    || (code >= 0x0300 && code <= 0x036f) || (code >= 0x1ab0 && code <= 0x1aff)
-    || (code >= 0x1dc0 && code <= 0x1dff) || (code >= 0x20d0 && code <= 0x20ff)
-    || (code >= 0xfe00 && code <= 0xfe0f) || (code >= 0xfe20 && code <= 0xfe2f)
-    || (code >= 0x1160 && code <= 0x11ff) || (code >= 0xd7b0 && code <= 0xd7ff)
-    || code === 0x0e33 || code === 0x0eb3 || code === 0xff9e || code === 0xff9f
-    || code === 0x200c || code === 0x200d
-    || (code >= 0x1f3fb && code <= 0x1f3ff) || (code >= 0xe0020 && code <= 0xe007f)
-    || (code >= 0xe0100 && code <= 0xe01ef)
+  return inRanges(code, scriptMarks) || inRanges(code, clusterMarks)
 }
 
 // A flag is two regional indicators, paired from the start of a run, so a

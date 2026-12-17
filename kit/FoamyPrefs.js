@@ -1,5 +1,5 @@
 .pragma library
-// foamy-kit 0.18.1 6cc5852ff9a1eabd8b4868035a9e246f36382c48fc90bebeafb87859239d3432 — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 7ede5dae663e652c0cf4b0b7068a16ab7ab872e79a3700ffa8e6169f4884c193 — do not edit; change foamy-kit and run sync
 
 // Inline widget settings: schema validation and saving, for every plugin.
 //
@@ -78,41 +78,34 @@ function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
+function numberMatches(f, value) {
+  return typeof value === "number" && isFinite(value)
+    && (f.type !== "integer" || Math.floor(value) === value)
+    && (f.min === undefined || value >= f.min)
+    && (f.max === undefined || value <= f.max)
+}
+
+function matchesField(f, value) {
+  switch (f.type) {
+  case "boolean": return typeof value === "boolean"
+  case "enum": return typeof value === "string" && (f.options || []).indexOf(value) >= 0
+  case "integer":
+  case "number": return numberMatches(f, value)
+  case "string":
+    return typeof value === "string"
+      && (f.maxLength === undefined || value.length <= f.maxLength)
+      && (f.pattern === undefined || (new RegExp(f.pattern)).test(value))
+  case "array": return Array.isArray(value) && (f.maxItems === undefined || value.length <= f.maxItems)
+  case "object": return isPlainObject(value)
+  default: return false
+  }
+}
+
 // "" when `value` is valid for `key`, else a message (the field's own, if
 // validate() returned one).
 function problem(fields, key, value) {
   var f = field(fields, key)
-  if (!f) return NOT_ALLOWED
-  var ok = true
-  switch (f.type) {
-  case "boolean":
-    ok = typeof value === "boolean"
-    break
-  case "enum":
-    ok = typeof value === "string" && (f.options || []).indexOf(value) >= 0
-    break
-  case "integer":
-  case "number":
-    ok = typeof value === "number" && isFinite(value)
-      && (f.type !== "integer" || Math.floor(value) === value)
-      && (f.min === undefined || value >= f.min)
-      && (f.max === undefined || value <= f.max)
-    break
-  case "string":
-    ok = typeof value === "string"
-      && (f.maxLength === undefined || value.length <= f.maxLength)
-      && (f.pattern === undefined || (new RegExp(f.pattern)).test(value))
-    break
-  case "array":
-    ok = Array.isArray(value) && (f.maxItems === undefined || value.length <= f.maxItems)
-    break
-  case "object":
-    ok = isPlainObject(value)
-    break
-  default:
-    ok = false
-  }
-  if (!ok) return NOT_ALLOWED
+  if (!f || !matchesField(f, value)) return NOT_ALLOWED
   if ((f.type === "array" || f.type === "object") && typeof f.validate === "function") {
     var verdict
     try { verdict = f.validate(value) } catch (error) { verdict = false }

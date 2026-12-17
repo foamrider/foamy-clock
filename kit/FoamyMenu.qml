@@ -1,5 +1,5 @@
 pragma ComponentBehavior: Bound
-// foamy-kit 0.18.1 897e2c84942ffcfff7d562cb131f2d5899b7f60772c2b442f81ee2bda59dc878 — do not edit; change foamy-kit and run sync
+// foamy-kit 0.20.0 94b50b59418233c04eb75cc96f9edfc7df60323334fefb91c22a34bcded33d96 — do not edit; change foamy-kit and run sync
 import QtQuick
 import qs.Commons as Commons
 
@@ -24,6 +24,11 @@ import qs.Commons as Commons
 // FoamyPopupCard, when the menu fits neither below nor above its button,
 // the card grows while it is open (by at most `maxGrowHeight` of menu, as
 // far as the screen allows; a longer menu scrolls) and shrinks back after.
+// With `keepWhole`, a menu that still fits the card, though not beside its
+// button, slides up over the button instead of scrolling. With
+// `beyondCard` (a popover such as FoamyDatePicker) it lives in the popup's
+// window instead of its card and may hang past the card's edge; the card
+// never grows for it.
 //
 // Keyboard (single cursor): open(true) from the keyboard selects the
 // checked entry (the current choice; else the first), so Enter at once
@@ -41,6 +46,17 @@ import qs.Commons as Commons
 // `raised: true` (off by default) draws it on a clearer surface
 // (FoamyPalette.raisedMenuFill) over a soft shadow (FoamyShadow), for a
 // menu that hangs over busy content; off, it looks as it always did.
+//
+// `header` and `footer` (Items, null by default) sit above and below the
+// entries across the menu's full width (FoamyDatePicker: a text field, a
+// month); a menu with them that is taller than its room scrolls whole,
+// and revealItem(item) scrolls the least that shows `item` (a field, a
+// day the keys moved to). They draw their own
+// padding and dividers. ↑ on the first entry emits leftTop() and ↓ on the
+// last leftBottom(), with no entry highlighted, so the owner can give the
+// keys to its header or footer; focusEntries(edge) takes them back (the
+// first entry for -1, the last for 1). While the header or footer has the
+// keys, the menu acts only on Esc and Tab (close) and swallows the rest.
 QtObject {
   id: root
 
@@ -54,10 +70,19 @@ QtObject {
   readonly property color fill: raised ? FoamyPalette.raisedMenuFill : FoamyPalette.menuFill
   // The most menu a card grows for; past it the menu scrolls.
   property real maxGrowHeight: FoamyStyle.rowHeight * 9
+  // A menu that fits the card but neither below nor above its button (the
+  // card can't grow enough) slides up over the button instead of scrolling.
+  property bool keepWhole: false
+  // A popover: the menu lives in the popup's window, not its card, and may
+  // hang past the card's edge (a FoamyPopup's window covers the screen), so
+  // the card never grows for it. keepWhole then works within the window.
+  property bool beyondCard: false
   // Where the overlay lives; found from anchorItem (the popup card, else the
   // window's root item) when null.
   property Item host: null
   property bool mirrored: FoamyI18n.rightToLeft
+  property Item header: null
+  property Item footer: null
   readonly property bool opened: _opened
   // The highlighted entry of the shown level (-1: none).
   readonly property int currentIndex: _index
@@ -69,12 +94,16 @@ QtObject {
 
   signal aboutToOpen
   signal closed
+  signal leftTop
+  signal leftBottom
 
   property bool _opened: false
   property int _index: -1
   property var _parentEntry: null
   property Item _hostItem: null
   property Item _reserveHolder: null
+  // A popover's FoamyPopup body (foamyPopupOpen, foamyPopoverInsets), or null.
+  property var _popup: null
   // Whether the card grows for this open: decided when it opens and again
   // when a submenu or another level shows (entries laid out first), and
   // never taken back while open, so the card doesn't jump down and up.
@@ -114,7 +143,7 @@ QtObject {
   function open(keyboard) {
     if (!anchorItem)
       return
-    var host = root.host || _findHost()
+    var host = root.host || (beyondCard ? _windowRoot() : _findHost())
     if (!host)
       return
     aboutToOpen()
@@ -125,7 +154,13 @@ QtObject {
     _index = -1
     _opened = true
     _reserveHolder = null
-    for (var item = anchorItem; item; item = item.parent)
+    _popup = null
+    // The popup, through a popover this one hangs from (its overlay
+    // forwards it).
+    for (let item = beyondCard ? anchorItem : null; item && !_popup; item = item.parent)
+      if ("foamyPopupOpen" in item)
+        _popup = _popupOf(item)
+    for (let item = beyondCard ? null : anchorItem; item; item = item.parent)
       if ("foamyMenuReserve" in item) {
         _reserveHolder = item
         break
@@ -136,8 +171,20 @@ QtObject {
     if (keyboard)
       _startOnChoice()
     _overlay.place()
+    // Each open starts at the top (the overlay outlives a close).
+    overlay.scrollTop()
     overlay.reveal()
-    _overlay.forceActiveFocus()
+    overlay.focusEntryKeys()
+  }
+  // A FoamyPopup's body, or a popover's overlay that forwards its popup.
+  function _popupOf(found) {
+    return found.foamyPopupOwner !== undefined ? found.foamyPopupOwner : found
+  }
+  // The least scroll that shows `item` (inside the menu: its header, an
+  // entry, its footer, or something in them).
+  function revealItem(item) {
+    if (_opened && item)
+      overlay.revealSpan(item.mapToItem(overlay.content, 0, 0).y, item.height)
   }
 
   // From the keys: the current choice (the one checked entry of a set),
@@ -165,6 +212,7 @@ QtObject {
     if (_reserveHolder)
       _reserveHolder.foamyMenuReserve = 0
     _reserveHolder = null
+    _popup = null
     _grow = false
     _reserved = 0
     var restore = _restoreFocus
@@ -181,30 +229,53 @@ QtObject {
       open(keyboard)
   }
 
+  // The highlight by one selectable entry; false when there is none that way.
   function move(delta) {
     var n = _entries.length
     if (n === 0) {
       _index = -1
-      return
+      return false
     }
     var i = _index
     for (var step = 0; step < n; step++) {
       i = i < 0 ? (delta > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + (delta > 0 ? 1 : -1)))
+      if (i === _index)
+        return false
       if (selectable(i)) {
         _index = i
         overlay.reveal()
-        return
+        return true
       }
       if ((delta > 0 && i === n - 1) || (delta < 0 && i === 0))
-        return
+        return false
     }
+    return false
+  }
+  // Past the first or last entry: to the header or footer, if the owner
+  // takes it (leftTop/leftBottom).
+  function _leave(delta) {
+    if (delta < 0 ? !header : !footer)
+      return
+    _index = -1
+    if (delta < 0)
+      leftTop()
+    else
+      leftBottom()
+  }
+  // The keys back to the entries: the first (edge -1) or the last (1).
+  function focusEntries(edge) {
+    if (!_opened)
+      return
+    overlay.focusEntryKeys()
+    moveTo(edge)
   }
 
   function moveTo(edge) {
     _index = -1
     if (edge > 0) {
       _index = _entries.length
-      move(-1)
+      if (!move(-1))
+        _index = -1
     } else
       move(1)
   }
@@ -289,6 +360,14 @@ QtObject {
     return top
   }
 
+  // The popup window's root item: the top of the anchor's parents.
+  function _windowRoot() {
+    var top = anchorItem
+    while (top && top.parent)
+      top = top.parent
+    return top
+  }
+
   property FoamyMenuItem _back: FoamyMenuItem {
     text: root._parentEntry ? root._parentEntry.text : FoamyI18n.t("Back")
     iconName: "chevron-left"
@@ -306,8 +385,15 @@ QtObject {
     LayoutMirroring.childrenInherit: true
 
     readonly property real margin: FoamyStyle.gap
-    readonly property real naturalHeight: list.implicitHeight + FoamyStyle.menuPadding * 2 + 2
+    readonly property real headerHeight: root.header ? root.header.implicitHeight : 0
+    readonly property real footerHeight: root.footer ? root.footer.implicitHeight : 0
+    readonly property bool framed: root.header !== null || root.footer !== null
+    // A popover hanging from an item in this one finds the popup here.
+    readonly property var foamyPopupOwner: root._popup
+    readonly property bool foamyPopupOpen: !root._popup || root._popup.foamyPopupOpen
+    readonly property real naturalHeight: headerHeight + footerHeight + list.implicitHeight + FoamyStyle.menuPadding * 2 + 2
     property real menuX: 0
+    property real menuW: 0
     property real menuY: 0
     property real menuHeight: 0
 
@@ -342,12 +428,19 @@ QtObject {
         root._reserved = Math.max(root._reserved, h0.y + root.anchorItem.height + FoamyStyle.gapSmall + Math.min(naturalHeight, root.maxGrowHeight) + margin)
         holder.foamyMenuReserve = root._reserved
       }
+      // A popover keeps off the bar's strip (FoamyPopup's insets).
+      var inset = root._popup ? root._popup.foamyPopoverInsets : null
+      var left = margin + (inset ? inset.left : 0)
+      var right = width - margin - (inset ? inset.right : 0)
+      var top = margin + (inset ? inset.top : 0)
+      var bottom = height - margin - (inset ? inset.bottom : 0)
       var b = root.anchorItem.mapToItem(overlay, 0, 0)
-      var w = Math.max(0, Math.min(root.menuWidth, width - margin * 2))
+      var w = Math.max(0, Math.min(root.menuWidth, right - left))
       var x = root.mirrored ? b.x : b.x + root.anchorItem.width - w
-      menuX = Math.max(margin, Math.min(width - w - margin, x))
-      var below = height - (b.y + root.anchorItem.height + FoamyStyle.gapSmall) - margin
-      var above = b.y - FoamyStyle.gapSmall - margin
+      menuW = w
+      menuX = Math.max(left, Math.min(right - w, x))
+      var below = bottom - (b.y + root.anchorItem.height + FoamyStyle.gapSmall)
+      var above = b.y - FoamyStyle.gapSmall - top
       var h = naturalHeight
       if (h <= below || below >= above) {
         menuHeight = Math.max(0, Math.min(h, below))
@@ -356,26 +449,39 @@ QtObject {
         menuHeight = Math.max(0, Math.min(h, above))
         menuY = b.y - FoamyStyle.gapSmall - menuHeight
       }
+      // Whole when it fits the room at all, else as much as fits, the rest
+      // scrolling.
+      if (root.keepWhole && menuHeight < h) {
+        menuHeight = Math.max(0, Math.min(h, bottom - top))
+        menuY = bottom - menuHeight
+      }
     }
     // Keyboard moves keep the highlighted entry in view: the least scroll
     // that shows it, at once (Enter must never pick a hidden entry). The
     // wheel and hover don't call it, so they scroll and highlight freely.
+    readonly property Item content: scroller.contentItem
+    // Both stop a wheel glide too: it would write over the new place.
+    function scrollTop() {
+      menuWheel.scrollTo(0, false)
+    }
     function reveal() {
       if (!root._opened || root._index < 0)
         return
       // A new level's rows are laid out on the next polish; place them now.
       list.forceLayout()
       var row = rows.itemAt(root._index)
-      if (!row)
-        return
-      var top = row.y
-      var bottom = top + row.height
-      var y = scroller.contentY
+      if (row)
+        revealSpan(list.y + row.y, row.height)
+    }
+    function revealSpan(top, height) {
+      var bottom = top + height
+      var gliding = !isNaN(menuWheel.destination)
+      var y = gliding ? menuWheel.destination : scroller.contentY
       if (top < y)
         y = top
       else if (bottom > y + scroller.height)
         y = bottom - scroller.height
-      if (Math.abs(menuWheel.clamp(y) - scroller.contentY) > 0.5)
+      if (gliding || Math.abs(menuWheel.clamp(y) - scroller.contentY) > 0.5)
         menuWheel.scrollTo(y, false)
     }
     onWidthChanged: place()
@@ -404,54 +510,74 @@ QtObject {
           root.close()
       }
     }
-
-    Keys.onPressed: function (event) {
-      var forward = Qt.Key_Right, backward = Qt.Key_Left
-      if (root.mirrored) {
-        forward = Qt.Key_Left
-        backward = Qt.Key_Right
-      }
-      switch (event.key) {
-      case Qt.Key_Down:
-      case Qt.Key_J:
-        root.move(1)
-        break
-      case Qt.Key_Up:
-      case Qt.Key_K:
-        root.move(-1)
-        break
-      case Qt.Key_Home:
-        root.moveTo(-1)
-        break
-      case Qt.Key_End:
-        root.moveTo(1)
-        break
-      case Qt.Key_Return:
-      case Qt.Key_Enter:
-      case Qt.Key_Space:
-        root.activate()
-        break
-      case Qt.Key_L:
-      case forward:
-        if (root.selectable(root._index) && root._entries[root._index].hasSubmenu)
-          root.activate()
-        break
-      case Qt.Key_H:
-      case Qt.Key_Backspace:
-      case backward:
-        root.leaveSubmenu()
-        break
-      case Qt.Key_Escape:
-        if (!root.leaveSubmenu())
+    // Beyond the card, the card's fading out doesn't hide the menu: it
+    // closes as its popup closes.
+    Connections {
+      target: root._popup
+      ignoreUnknownSignals: true
+      function onFoamyPopupOpenChanged() {
+        if (root._popup && !root._popup.foamyPopupOpen)
           root.close()
-        break
-      case Qt.Key_Tab:
-      case Qt.Key_Backtab:
-        root.close()
-        break
-      default:
-        break
       }
+    }
+
+    // The entries' keys. The header or footer, when it has the keys, sends
+    // what it leaves (Esc, Tab) past this to the overlay.
+    Item {
+      id: entryKeys
+      objectName: "foamyMenuKeys"
+      focus: true
+      Keys.onPressed: function (event) {
+        var forward = root.mirrored ? Qt.Key_Left : Qt.Key_Right
+        var backward = root.mirrored ? Qt.Key_Right : Qt.Key_Left
+        event.accepted = true
+        switch (event.key) {
+        case Qt.Key_Down:
+        case Qt.Key_J:
+          if (!root.move(1))
+            root._leave(1)
+          break
+        case Qt.Key_Up:
+        case Qt.Key_K:
+          if (!root.move(-1))
+            root._leave(-1)
+          break
+        case Qt.Key_Home:
+          root.moveTo(-1)
+          break
+        case Qt.Key_End:
+          root.moveTo(1)
+          break
+        case Qt.Key_Return:
+        case Qt.Key_Enter:
+        case Qt.Key_Space:
+          root.activate()
+          break
+        case Qt.Key_L:
+        case forward:
+          if (root.selectable(root._index) && root._entries[root._index].hasSubmenu)
+            root.activate()
+          break
+        case Qt.Key_H:
+        case Qt.Key_Backspace:
+        case backward:
+          root.leaveSubmenu()
+          break
+        case Qt.Key_Escape:
+          if (!root.leaveSubmenu())
+            root.close()
+          break
+        default:
+          event.accepted = false
+        }
+      }
+    }
+    function focusEntryKeys() {
+      entryKeys.forceActiveFocus()
+    }
+    Keys.onPressed: function (event) {
+      if (event.key === Qt.Key_Escape || event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)
+        root.close()
       // The menu has the keys while it is open.
       event.accepted = true
     }
@@ -487,7 +613,7 @@ QtObject {
       LayoutMirroring.enabled: false
       x: overlay.menuX
       y: overlay.menuY
-      width: Math.max(0, Math.min(root.menuWidth, overlay.width - overlay.margin * 2))
+      width: overlay.menuW
       height: overlay.menuHeight
       radius: FoamyStyle.radius
       color: root.fill
@@ -510,9 +636,14 @@ QtObject {
         id: scroller
         objectName: "foamyMenuScroller"
         anchors.fill: parent
-        anchors.margins: FoamyStyle.menuPadding + FoamyStyle.borderWidth
+        // With a header or footer, they scroll with the entries, edge to
+        // edge: a menu taller than its room (a short screen) still reaches
+        // all of it.
+        anchors.margins: overlay.framed ? FoamyStyle.borderWidth : FoamyStyle.menuPadding + FoamyStyle.borderWidth
+        // Scrolled, the content stays inside the panel's border.
+        clip: overlay.framed
         contentWidth: width
-        contentHeight: list.implicitHeight
+        contentHeight: overlay.framed ? footerHolder.y + footerHolder.height : list.implicitHeight
         boundsBehavior: Flickable.StopAtBounds
         interactive: contentHeight > height
         LayoutMirroring.enabled: root.mirrored
@@ -520,7 +651,9 @@ QtObject {
 
         Column {
           id: list
-          width: scroller.width
+          x: overlay.framed ? FoamyStyle.menuPadding : 0
+          y: overlay.framed ? overlay.headerHeight + FoamyStyle.menuPadding : 0
+          width: scroller.width - x * 2
           Repeater {
             id: rows
             model: root._entries
@@ -536,7 +669,7 @@ QtObject {
               height: separator ? FoamyStyle.gap + 1 : FoamyStyle.rowHeight
               objectName: "foamyMenuRow"
               Accessible.role: separator ? Accessible.Separator : Accessible.MenuItem
-              Accessible.name: separator ? "" : String(modelData.text || "")
+              Accessible.name: separator ? "" : String(modelData.text || "") + (modelData.detail ? ", " + modelData.detail : "")
               Accessible.onPressAction: root.activate(index)
 
               Rectangle {
@@ -578,7 +711,7 @@ QtObject {
                   Accessible.ignored: true
                 }
                 Text {
-                  width: parent.width - FoamyStyle.iconSize - parent.spacing - (trailingIcon.visible ? trailingIcon.width + parent.spacing : 0)
+                  width: parent.width - FoamyStyle.iconSize - parent.spacing - (detailText.visible ? detailText.width + parent.spacing : 0) - (trailingIcon.visible ? trailingIcon.width + parent.spacing : 0)
                   anchors.verticalCenter: parent.verticalCenter
                   text: String(row.modelData.text || "")
                   textFormat: Text.PlainText
@@ -588,6 +721,19 @@ QtObject {
                   font.family: FoamyStyle.fontFamily
                   font.pixelSize: FoamyStyle.font.body
                   font.weight: row.isBack ? Font.DemiBold : Font.Normal
+                }
+                Text {
+                  id: detailText
+                  visible: text !== ""
+                  width: Math.min(implicitWidth, parent.width / 2)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: String(row.modelData.detail || "")
+                  textFormat: Text.PlainText
+                  elide: Text.ElideRight
+                  color: FoamyPalette.secondaryText
+                  font.family: FoamyStyle.fontFamily
+                  font.pixelSize: FoamyStyle.font.bodySmall
+                  Accessible.ignored: true
                 }
                 FoamyIcon {
                   id: trailingIcon
@@ -611,6 +757,33 @@ QtObject {
               }
             }
           }
+        }
+        Item {
+          id: headerHolder
+          objectName: "foamyMenuHeader"
+          LayoutMirroring.enabled: root.mirrored
+          LayoutMirroring.childrenInherit: true
+          width: scroller.width
+          height: overlay.headerHeight
+          children: root.header ? [root.header] : []
+          onWidthChanged: if (root.header)
+            root.header.width = width
+          onChildrenChanged: if (root.header)
+            root.header.width = width
+        }
+        Item {
+          id: footerHolder
+          objectName: "foamyMenuFooter"
+          LayoutMirroring.enabled: root.mirrored
+          LayoutMirroring.childrenInherit: true
+          y: list.y + list.implicitHeight + FoamyStyle.menuPadding
+          width: scroller.width
+          height: overlay.footerHeight
+          children: root.footer ? [root.footer] : []
+          onWidthChanged: if (root.footer)
+            root.footer.width = width
+          onChildrenChanged: if (root.footer)
+            root.footer.width = width
         }
       }
       FoamyWheelScroll {

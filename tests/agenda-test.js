@@ -10,7 +10,7 @@ const path = require('node:path')
 const {createHash} = require('node:crypto')
 const {spawnSync} = require('node:child_process')
 const os = require('node:os')
-const Model = require('../Model.js')
+const Calendar = require('../kit/node-loader.cjs').load('FoamyCalendar')
 const I18n = require('./i18n.cjs')
 
 function slice(file, from, to) {
@@ -81,7 +81,7 @@ function service(inputs = {}) {
     get agendaRangeKey() { return this.agendaRangeStartKey + ':' + this.agendaRangeEndKey }
   }
   Object.assign(root, inputs)
-  const context = vm.createContext({root, service: root, cacheProcess, agendaProcess, Model, Date: FixedDate,
+  const context = vm.createContext({root, service: root, cacheProcess, agendaProcess, Calendar, Date: FixedDate,
     Qt: {callLater: fn => deferred.push(fn)}, FoamyI18n: i18n, console: {warn: message => warnings.push(message)}})
   vm.runInContext(engine + footer, context)
   for (const name of ['monthIsCurrent', 'showSelectedDay', 'showDay', 'requestAgendaDate', 'prefetchRanges', 'latestAttempt', 'completedAttempt', 'refreshDue', 'schedulePrefetch',
@@ -110,7 +110,7 @@ function month(fx, {range = SEPTEMBER, events, on, state = 'ok', updatedAt = Mat
   const [y, m, d] = range.start.split('-').map(Number)
   const dates = {}
   for (let i = 0; i < 42; i++) {
-    const key = Model.keyForDate(new Date(y, m - 1, d + i))
+    const key = Calendar.keyForDate(new Date(y, m - 1, d + i))
     dates[key] = {events: on[key] || [], state, complete: true, updatedAt, cached: false}
   }
   const snapshot = createHash('sha256').update(JSON.stringify({updatedAt, events, state})).digest('hex')

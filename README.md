@@ -30,7 +30,8 @@ omarchy plugin add https://github.com/foamrider/foamy-clock.git --enable
 
 Keyboard: arrows or `hjkl` move the day cursor (a day, or a week up/down),
 Enter or Space selects that day (or returns to today when there is no cursor),
-`[` `]` and `{` `}` step months and years, `t` is today, `w` flips the week
+`[` `]` and `{` `}` step months and years (the keys' cursor moves with them),
+`t` is today, `w` flips the week
 start, `s` opens Settings, `r` refreshes the agenda, Page Up/Down scroll the
 agenda, Tab/Shift-Tab switch to the neighbouring bar panel and Esc closes.
 
